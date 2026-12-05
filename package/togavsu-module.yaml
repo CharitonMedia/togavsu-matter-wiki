@@ -1,0 +1,118 @@
+# Matter wiki: a per-matter wiki built from Doc Tender's Markdown copies, with every
+# fact tied to its source page, declarant and (when discovery is installed) exhibit number.
+id: matter-wiki
+name: Matter wiki
+version: "1.0.0"
+author: Chariton Media
+homepage: https://github.com/CharitonMedia/togavsu-matter-wiki
+license: Same as Togavsu
+price: Free
+container:
+  image: ghcr.io/charitonmedia/togavsu-matter-wiki
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  port: 8080
+  events: /events
+permissions:
+  - scope: matters:read
+    reason: Read the matter the wiki belongs to and keep walls out of every page and endpoint.
+  - scope: files:read
+    reason: List the matter's files, their versions and Markdown renditions for the build.
+  - scope: files:write
+    reason: Write the attorney-only work-product export Markdown file onto the matter.
+  - scope: doc_tender:read
+    reason: Read Markdown renditions Doc Tender made of the matter's files.
+  - scope: events:read
+    reason: Hear when files are created, versioned, trashed or re-categorized so the build can queue.
+  - scope: ai:use
+    reason: Run the four wiki passes (structure, assertions, reported speech, relevance) through createAiCall.
+  - scope: settings:read
+    reason: Read this module's settings for pass and export behaviour.
+  - scope: views:discovery.exhibits:read
+    required: false
+    reason: Show exhibit numbers on citations when discovery is installed and has numbered the file.
+  - scope: views:discovery.privilege_log:read
+    required: false
+    reason: Flag privileged facts on export when discovery's privilege log marks them.
+ai_tasks:
+  # Underscore slugs: the kit rejects SPEC's dotted ids (wiki.structure). See pending.yaml
+  # comment and the PR Contributor gaps / Proposed change.
+  - id: wiki_structure
+    description: Find the sections and pages of one document; page ranges stay byte-identical to the source.
+  - id: wiki_assertions
+    description: Extract assertions with their declarant and page from one document.
+  - id: wiki_reported_speech
+    description: Split reported speech into the report and the thing reported, with a derivation between them.
+  - id: wiki_relevance
+    description: Score each fact for relevance as an overlay on top of the structural extraction.
+tabs:
+  - id: wiki
+    title: Wiki
+    placement: matter
+    path: /matter
+matter_items:
+  - id: rebuild-all
+    kind: action
+    title: Rebuild from documents
+    path: /matter/rebuild
+  - id: rebuild-one
+    kind: action
+    title: Rebuild document
+    path: /matter/rebuild-one
+  - id: export
+    kind: action
+    title: Export wiki
+    path: /matter/export
+help:
+  heading: Matter wiki
+  pages:
+    - id: overview
+      title: Matter wiki
+      keywords: [wiki, fact, declarant, citation, build]
+      covers: [/modules/matter-wiki/tabs/wiki]
+      body: |
+        Builds a per-matter wiki from Doc Tender's Markdown copies of the matter's files.
+        Every fact shows its source (document, page, and exhibit number when discovery has one)
+        and its declarant beside it.
+
+        **Where it is:** on a matter, the **Wiki** tab.
+
+        - Filter by declarant, document or the relevance overlay.
+        - See build status per document.
+        - **Rebuild from documents** queues every file that has a Markdown copy; **Rebuild**
+          on one document replaces only that document's facts and keeps the run history.
+        - **Export** writes an attorney-only work-product Markdown file on the matter, with
+          privileged facts flagged.
+
+        Every action is also a JSON endpoint under `/m/matter-wiki/api/`, described at
+        `/m/matter-wiki/api/openapi.json`, for agents with a context token.
+    - id: build
+      title: How the build runs
+      keywords: [pass, structure, assertions, reported speech, relevance]
+      covers: [/modules/matter-wiki/tabs/wiki]
+      body: |
+        New and changed files with a Markdown rendition queue for the build. Each document
+        runs four narrow AI passes through the core's createAiCall: structure, assertions,
+        reported speech and relevance. Each pass takes one document per session with the
+        document byte-identical at the top of the prompt. Layer 1 text is the verbatim
+        source; reported speech becomes two facts with a derivation between them.
+events: [file.created, file.version_created, file.trashed, doc_tender.category_updated]
+data:
+  extends:
+    - name: built
+      record: file
+      table: documents_built
+      key: file_id
+      columns:
+        - name: matter_id
+        - name: rendition_id
+        - name: rendition_sha256
+        - name: state
+settings:
+  - key: relevance_min_score
+    label: Lowest relevance score shown by default on the wiki tab
+    type: int
+    default: "0"
+  - key: export_filename_suffix
+    label: Suffix added to the export file name before .md
+    type: string
+    default: "-wiki-work-product"

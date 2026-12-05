@@ -1,0 +1,46 @@
+:root {
+  --ink: #1a1a1a;
+  --muted: #5a5a5a;
+  --line: #d0d0d0;
+  --bg: #fafafa;
+  --accent: #245b4a;
+}
+body {
+  margin: 0;
+  font-family: "Source Serif 4", "Iowan Old Style", Palatino, "Palatino Linotype", serif;
+  color: var(--ink);
+  background: var(--bg);
+  line-height: 1.45;
+}
+main { padding: 1rem 1.25rem 2rem; max-width: 52rem; }
+h1 { font-size: 1.4rem; margin: 0 0 0.75rem; }
+h2 { font-size: 1.1rem; margin: 1.25rem 0 0.5rem; }
+.muted { color: var(--muted); font-size: 0.95rem; }
+.filters { display: flex; flex-wrap: wrap; gap: 0.75rem; margin: 0.75rem 0 1rem; }
+.filters label { display: flex; flex-direction: column; gap: 0.2rem; font-size: 0.85rem; color: var(--muted); }
+.filters input, .filters select { font: inherit; padding: 0.25rem 0.4rem; }
+.fact {
+  border-top: 1px solid var(--line);
+  padding: 0.65rem 0;
+}
+.fact .meta { font-size: 0.85rem; color: var(--muted); }
+.fact .meta a { color: var(--accent); }
+.fact.privileged .text::before {
+  content: "[privileged] ";
+  color: #8a3b12;
+  font-weight: 600;
+}
+.status-list { list-style: none; padding: 0; margin: 0.5rem 0 1rem; }
+.status-list li { padding: 0.25rem 0; border-bottom: 1px solid var(--line); }
+.actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.75rem 0 1rem; }
+.actions button, .actions a.button {
+  font: inherit;
+  background: var(--accent);
+  color: #fff;
+  border: 0;
+  padding: 0.35rem 0.7rem;
+  cursor: pointer;
+  text-decoration: none;
+}
+.err { color: #8a1f1f; }
+.ok { color: var(--accent); }
