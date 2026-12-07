@@ -1,21 +1,17 @@
 package matterwiki
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
-	"errors"
-	"strings"
+	"net/http"
+	"time"
+
+	"github.com/CharitonMedia/togavsu/pkg/modulekit"
 )
 
-// ContextHeader carries a frame's context token on a module's calls back to the core.
-// Documented in MODULE-KIT.md / coretest; the public kit does not re-export the modules
-// constant for marketplace modules (see Contributor gaps).
-const ContextHeader = "X-Togavsu-Context-Token"
+// ContextHeader carries a frame's context token on calls back to the core.
+const ContextHeader = modulekit.ContextHeader
 
-// SignatureHeader carries the webhook signature: sha256= plus lowercase hex HMAC-SHA256
-// of the raw body (CORE-36 / OpenAPI contract).
-const SignatureHeader = "X-Togavsu-Signature"
+// SignatureHeader carries the core webhook signature, including timestamped deliveries.
+const SignatureHeader = modulekit.SignatureHeader
 
 // EventPayload is what a module receives for one event.
 type EventPayload struct {
@@ -28,20 +24,8 @@ type EventPayload struct {
 	Module     string `json:"module"`
 }
 
-// verifyWebhook applies the kit's sha256= HMAC rule. The public kit does not export
-// modules.VerifyWebhook; this matches that contract (no module-side skew window).
-func verifyWebhook(secret, header string, body []byte) error {
-	if secret == "" {
-		return errors.New("webhook secret is empty")
-	}
-	if !strings.HasPrefix(header, "sha256=") || len(header) != len("sha256=")+64 {
-		return errors.New("malformed webhook signature")
-	}
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write(body)
-	want := "sha256=" + hex.EncodeToString(mac.Sum(nil))
-	if !hmac.Equal([]byte(want), []byte(header)) {
-		return errors.New("webhook signature doesn't match")
-	}
-	return nil
+// verifyWebhook uses the public kit's verifier for timestamped core deliveries
+// and legacy raw-body signatures, with the core's existing verification policy.
+func verifyWebhook(secret string, headers http.Header, body []byte, now time.Time) error {
+	return modulekit.VerifyWebhookHeaders(secret, headers, body, now, time.Duration(zero))
 }

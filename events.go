@@ -14,7 +14,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unreadable", http.StatusBadRequest)
 		return
 	}
-	if err := verifyWebhook(s.c.WebhookSecret, r.Header.Get(SignatureHeader), body); err != nil {
+	if err := verifyWebhook(s.c.WebhookSecret, r.Header, body, s.now()); err != nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"code": "bad_signature", "message": "the event signature does not verify"})
 		return
 	}

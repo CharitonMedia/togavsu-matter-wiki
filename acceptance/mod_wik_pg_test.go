@@ -344,11 +344,11 @@ func TestMOD_WIK_07_wall(t *testing.T) {
 			}
 		}
 	}
-	exp := k.Staff.Do("POST", at("/api/matters/"+matter+"/export", staffTok), nil, coretest.ContextHeader, staffTok)
+	exp := k.Staff.Do("POST", at("/api/matters/"+matter+"/export", staffTok), nil, coretest.ContextHeader, staffTok, "X-CSRF-Token", k.frameCSRF(k.Staff))
 	if exp.Code == http.StatusCreated {
 		t.Fatalf("staff exported walled wiki: %s", exp.Body)
 	}
-	rebuild := k.Staff.Do("POST", at("/api/matters/"+matter+"/files/"+fileID+"/rebuild", staffTok), nil, coretest.ContextHeader, staffTok)
+	rebuild := k.Staff.Do("POST", at("/api/matters/"+matter+"/files/"+fileID+"/rebuild", staffTok), nil, coretest.ContextHeader, staffTok, "X-CSRF-Token", k.frameCSRF(k.Staff))
 	if rebuild.Code == http.StatusOK {
 		t.Fatalf("staff rebuilt walled file: %s", rebuild.Body)
 	}

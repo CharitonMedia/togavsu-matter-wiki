@@ -85,7 +85,13 @@ func newKit(t *testing.T) *kit {
 			HTTP: k.moduleHTTP(),
 			Log:  log.New(k.logs, "", 0),
 		})
-		return k.srv.Handler()
+		handler := k.srv.Handler()
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/openapi.json" {
+				w.Header().Set(modulekit.FrameSessionCSRFHeader, r.Header.Get(modulekit.FrameSessionCSRFHeader))
+			}
+			handler.ServeHTTP(w, r)
+		})
 	})
 	pub, priv, err := ed25519.GenerateKey(nil)
 	if err != nil {
@@ -293,13 +299,21 @@ func (k *kit) do(who, method, path, matter string, body any) coretest.Resp {
 	k.t.Helper()
 	tok := k.ctx(who, matter)
 	// Context token goes in the header (and POST form), never as the sole auth on the URL.
-	return k.As(who).Do(method, "/m/"+matterwiki.ID+path, body, coretest.ContextHeader, tok)
+	u := k.As(who)
+	if method != http.MethodGet && method != http.MethodHead && method != http.MethodOptions {
+		return u.Do(method, "/m/"+matterwiki.ID+path, body, coretest.ContextHeader, tok, "X-CSRF-Token", k.frameCSRF(u))
+	}
+	return u.Do(method, "/m/"+matterwiki.ID+path, body, coretest.ContextHeader, tok)
 }
 
 func (k *kit) doHeader(who, method, path, matter string, body any) coretest.Resp {
 	k.t.Helper()
 	tok := k.ctx(who, matter)
-	return k.As(who).Do(method, "/m/"+matterwiki.ID+path, body, coretest.ContextHeader, tok)
+	u := k.As(who)
+	if method != http.MethodGet && method != http.MethodHead && method != http.MethodOptions {
+		return u.Do(method, "/m/"+matterwiki.ID+path, body, coretest.ContextHeader, tok, "X-CSRF-Token", k.frameCSRF(u))
+	}
+	return u.Do(method, "/m/"+matterwiki.ID+path, body, coretest.ContextHeader, tok)
 }
 
 func (k *kit) uploadFile(who, matter, name string, data []byte) (fileID, versionID string) {
@@ -354,3 +368,25 @@ A. The light was green when I entered.
 Q. Did anyone say otherwise?
 A. Riley Placeholder said the light was red.
 `
+
+// frameCSRF reads the module-bound token delivered by the real core on a frame GET.
+// The test adapter above exposes that header on the OpenAPI response so even users
+// denied module pages can pass CSRF and reach the module's authorization checks.
+func (k *kit) frameCSRF(u *coretest.User) string {
+	k.t.Helper()
+	req, err := http.NewRequest(http.MethodGet, k.URL+"/m/"+matterwiki.ID+"/api/openapi.json", nil)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	res, err := u.HTTP.Do(req)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	_, _ = io.Copy(io.Discard, res.Body)
+	token := res.Header.Get(modulekit.FrameSessionCSRFHeader)
+	if res.StatusCode != http.StatusOK || token == "" {
+		k.t.Fatalf("frame GET: status %d, missing module CSRF token: %t", res.StatusCode, token == "")
+	}
+	return token
+}

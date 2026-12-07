@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/CharitonMedia/togavsu/pkg/modulekit"
 )
 
 func (s *Server) matterID(r *http.Request, v viewer) string {
@@ -56,14 +58,17 @@ func (s *Server) matterPage(w http.ResponseWriter, r *http.Request, v viewer) {
 		s.render(w, "Wiki", template.HTML(`<p class="err">Could not load the wiki.</p>`))
 		return
 	}
+	csrf := `<input type="hidden" name="csrf" value="` + html.EscapeString(r.Header.Get(modulekit.FrameSessionCSRFHeader)) + `">`
 	var b strings.Builder
 	b.WriteString(`<h1>Wiki</h1>`)
 	b.WriteString(`<p class="muted">Every fact shows its source and declarant. Filter by declarant, document or relevance.</p>`)
 	b.WriteString(`<div class="actions">`)
 	b.WriteString(`<form method="post" action="` + Prefix + `/api/matters/` + url.PathEscape(matterID) + `/rebuild">`)
+	b.WriteString(csrf)
 	b.WriteString(`<input type="hidden" name="context" value="` + html.EscapeString(v.Token) + `">`)
 	b.WriteString(`<button type="submit">Rebuild from documents</button></form>`)
 	b.WriteString(`<form method="post" action="` + Prefix + `/api/matters/` + url.PathEscape(matterID) + `/export">`)
+	b.WriteString(csrf)
 	b.WriteString(`<input type="hidden" name="context" value="` + html.EscapeString(v.Token) + `">`)
 	b.WriteString(`<button type="submit">Export</button></form>`)
 	b.WriteString(`</div>`)
@@ -77,6 +82,7 @@ func (s *Server) matterPage(w http.ResponseWriter, r *http.Request, v viewer) {
 	for _, d := range data.Documents {
 		b.WriteString(`<li><strong>` + html.EscapeString(d.Name) + `</strong> — ` + html.EscapeString(d.State))
 		b.WriteString(` <form style="display:inline" method="post" action="` + Prefix + `/api/matters/` + url.PathEscape(matterID) + `/files/` + url.PathEscape(d.FileID) + `/rebuild">`)
+		b.WriteString(csrf)
 		b.WriteString(`<input type="hidden" name="context" value="` + html.EscapeString(v.Token) + `">`)
 		b.WriteString(`<button type="submit">Rebuild</button></form>`)
 		b.WriteString(`</li>`)

@@ -207,9 +207,9 @@ func TestTrashedFile_neverBuiltHandled(t *testing.T) {
 	}
 }
 
-// Event-driven queue of a walled matter's file as the service principal must treat
-// not_found as handled so the core does not retry forever.
-func TestEvent_walledFileNotFoundHandled(t *testing.T) {
+// The core now filters non-targeted file events at enqueue using the module's
+// service-principal visibility. Walled file identifiers must never reach the module.
+func TestEvent_walledFileNotQueued(t *testing.T) {
 	k := installed(t)
 	matter := k.Walled
 	fileID, versionID := k.uploadFile(coretest.Attorney, matter, "walled-event.txt", []byte(depositionMD))
@@ -223,8 +223,14 @@ func TestEvent_walledFileNotFoundHandled(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM received_events WHERE record_id = $1`, fileID).Scan(&recv); err != nil {
 		t.Fatal(err)
 	}
-	if recv < 1 {
-		t.Fatalf("walled file events must be recorded as handled, got %d; log=%s", recv, k.logs.String())
+	if recv != 0 {
+		t.Fatalf("core delivered walled file identifiers: %d; log=%s", recv, k.logs.String())
+	}
+	if n := k.Count(`SELECT COUNT(*) FROM core.events WHERE record_type = 'file' AND record_id = $1`, fileID); n == 0 {
+		t.Fatal("fixture emitted no file events")
+	}
+	if n := k.Count(`SELECT COUNT(*) FROM core.module_deliveries d JOIN core.events e ON e.id = d.event_id WHERE d.module_id = $1 AND e.record_id = $2`, matterwiki.ID, fileID); n != 0 {
+		t.Fatalf("core queued %d walled file deliveries", n)
 	}
 	var builds int
 	_ = db.QueryRow(`SELECT COUNT(*) FROM documents_built WHERE file_id = $1`, fileID).Scan(&builds)
