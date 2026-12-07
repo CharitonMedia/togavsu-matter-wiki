@@ -8,10 +8,4 @@
 # shippable package keeps underscore slugs (wiki_structure, …) until a CORE change allows
 # dots (or SPEC is revised to underscores). See Contributor gaps / Proposed change in the PR.
 #
-# Contributor gap — webhook verifier: the public kit at 66c339a does not export a webhook
-# helper (modules.VerifyWebhook lives in internal/modules; Matter Clock imports that
-# internal package, which marketplace modules must not). This module ships its own
-# verifyWebhook in webhook.go matching the sha256= HMAC contract. No field/scope/migration
-# entry can hold that Go helper back, so it is listed here as a comment gap until the kit
-# exports a public verifier. See Contributor gaps in the PR.
 pending: []
