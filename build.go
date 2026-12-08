@@ -119,7 +119,7 @@ func (s *Server) queueFile(ctx context.Context, tok, fileID, matterID string) er
 		}()
 	}
 	// Set requeue in the same UPDATE that observes state so a finish between read and flag
-	// cannot drop the new version. When we hold the lock, no builder is active — queue
+	// cannot drop the new version. When we hold the lock, no builder is active, so queue
 	// even a stale 'building' row. When the builder holds the lock, keep building and
 	// set requeue for buildOne's loop under that same lock.
 	q := `INSERT INTO documents_built (file_id, matter_id, rendition_id, rendition_sha256, file_version_id, state, error, requeue, built_at, updated_at)

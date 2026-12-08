@@ -86,7 +86,7 @@ func (s *Server) matterPage(w http.ResponseWriter, r *http.Request, v viewer) {
 
 	b.WriteString(`<h2>Build status</h2><ul class="status-list">`)
 	for _, d := range data.Documents {
-		b.WriteString(`<li><strong>` + html.EscapeString(d.Name) + `</strong> — ` + html.EscapeString(d.State))
+		b.WriteString(`<li><strong>` + html.EscapeString(d.Name) + `</strong>: ` + html.EscapeString(d.State))
 		if d.Error != "" {
 			b.WriteString(` <span class="muted">(` + html.EscapeString(d.Error) + `)</span>`)
 		}
@@ -523,7 +523,7 @@ func (s *Server) exportAPI(w http.ResponseWriter, r *http.Request, v viewer) {
 		if f.Exhibit != "" {
 			cite = fmt.Sprintf("Ex. %s, p. %d", f.Exhibit, f.Page)
 		}
-		b.WriteString(fmt.Sprintf("- (%s) %s — %s\n", f.Declarant, f.Text, cite))
+		b.WriteString(fmt.Sprintf("- (%s) %s [source: %s]\n", f.Declarant, f.Text, cite))
 	}
 	name := "matter" + suffix + ".md"
 	fileID, err := s.publishMarkdown(r.Context(), v.Token, matterID, name, []byte(b.String()))
