@@ -2,6 +2,7 @@ package matterwiki
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"html"
@@ -80,7 +81,15 @@ func (s *Server) matterPage(w http.ResponseWriter, r *http.Request, v viewer) {
 	b.WriteString(`<form class="filters" method="get"><input type="hidden" name="matter_id" value="` + html.EscapeString(matterID) + `">`)
 	b.WriteString(`<input type="hidden" name="context" value="` + html.EscapeString(v.Token) + `">`)
 	b.WriteString(`<label>Declarant <input name="declarant" value="` + html.EscapeString(decl) + `"></label>`)
-	b.WriteString(`<label>Document <input name="file_id" value="` + html.EscapeString(fileFilter) + `"></label>`)
+	b.WriteString(`<label>Document <select name="file_id"><option value="">All documents</option>`)
+	for _, d := range data.Documents {
+		sel := ""
+		if d.FileID == fileFilter {
+			sel = " selected"
+		}
+		b.WriteString(`<option value="` + html.EscapeString(d.FileID) + `"` + sel + `>` + html.EscapeString(d.Name) + `</option>`)
+	}
+	b.WriteString(`</select></label>`)
 	b.WriteString(`<label>Min relevance <input name="min_score" value="` + strconv.Itoa(minScore) + `"></label>`)
 	b.WriteString(`<button type="submit">Filter</button></form>`)
 
@@ -97,24 +106,130 @@ func (s *Server) matterPage(w http.ResponseWriter, r *http.Request, v viewer) {
 	}
 	b.WriteString(`</ul>`)
 
-	b.WriteString(`<h2>Facts</h2>`)
+	// The wiki's pages, each with its facts in order; a fact on no page (built before
+	// pages were filed) is listed under Other facts.
+	byID := map[string]wikiFact{}
 	for _, f := range data.Facts {
-		cls := "fact"
-		if f.Privileged {
-			cls += " privileged"
+		byID[f.ID] = f
+	}
+	shown := map[string]bool{}
+	for _, pg := range data.Pages {
+		b.WriteString(`<section class="wiki-page" id="` + html.EscapeString(pg.Slug) + `"><h2>` + html.EscapeString(pg.Title) + `</h2>`)
+		for _, id := range pg.FactIDs {
+			if f, ok := byID[id]; ok && !shown[id] {
+				shown[id] = true
+				s.writeFact(&b, matterID, v.Token, f)
+			}
 		}
-		cite := fmt.Sprintf("%s, p. %d", f.FileName, f.Page)
-		if f.Exhibit != "" {
-			cite = fmt.Sprintf("Ex. %s, p. %d", f.Exhibit, f.Page)
+		b.WriteString(`</section>`)
+	}
+	var rest []wikiFact
+	for _, f := range data.Facts {
+		if !shown[f.ID] {
+			rest = append(rest, f)
 		}
-		b.WriteString(`<div class="` + cls + `"><div class="text">` + html.EscapeString(f.Text) + `</div>`)
-		b.WriteString(`<div class="meta">` + html.EscapeString(f.Declarant) + ` · ` + html.EscapeString(cite))
-		if f.Relevance != nil {
-			b.WriteString(fmt.Sprintf(` · relevance %d`, *f.Relevance))
+	}
+	if len(rest) > zero {
+		b.WriteString(`<section class="wiki-page"><h2>Other facts</h2>`)
+		for _, f := range rest {
+			s.writeFact(&b, matterID, v.Token, f)
 		}
-		b.WriteString(`</div></div>`)
+		b.WriteString(`</section>`)
 	}
 	s.render(w, "Wiki", template.HTML(b.String()))
+}
+
+// writeFact writes one fact with its declarant and its citation, which links to the
+// verbatim text of the page it came from (verification at the point of use).
+func (s *Server) writeFact(b *strings.Builder, matterID, tok string, f wikiFact) {
+	cls := "fact"
+	if f.Privileged {
+		cls += " privileged"
+	}
+	src := Prefix + "/source?" + url.Values{"matter_id": {matterID}, "file_id": {f.FileID}, "page": {strconv.Itoa(f.Page)}, "context": {tok}}.Encode()
+	b.WriteString(`<div class="` + cls + `"><div class="text">` + html.EscapeString(f.Text) + `</div>`)
+	b.WriteString(`<div class="meta">` + html.EscapeString(f.Declarant) + ` · <a href="` + html.EscapeString(src) + `">` + html.EscapeString(citation(f)) + `</a>`)
+	if f.Relevance != nil {
+		b.WriteString(fmt.Sprintf(` · relevance %d`, *f.Relevance))
+	}
+	b.WriteString(`</div></div>`)
+}
+
+// citation is a fact's source: the exhibit number and page when discovery numbered the
+// document, otherwise the document and page.
+func citation(f wikiFact) string {
+	if f.Exhibit != "" {
+		return fmt.Sprintf("Ex. %s, p. %d", f.Exhibit, f.Page)
+	}
+	return fmt.Sprintf("%s, p. %d", f.FileName, f.Page)
+}
+
+// sourcePage is the verbatim layer 1 text of one page of a document, as the fact's
+// source link opens it.
+type sourcePage struct {
+	MatterID string `json:"matter_id"`
+	FileID   string `json:"file_id"`
+	FileName string `json:"file_name"`
+	Exhibit  string `json:"exhibit_number,omitempty"`
+	Page     int    `json:"page"`
+	Text     string `json:"text"`
+}
+
+// loadSource reads one page of layer 1 for a viewer. The file must be readable by the
+// viewer (the core decides) and belong to the matter; otherwise it is not found.
+func (s *Server) loadSource(ctx context.Context, tok, matterID, fileID string, page int) (sourcePage, error) {
+	f, err := s.getFile(ctx, tok, fileID)
+	if err != nil {
+		return sourcePage{}, err
+	}
+	if f.MatterID != matterID {
+		return sourcePage{}, errMatterMismatch
+	}
+	out := sourcePage{MatterID: matterID, FileID: fileID, FileName: f.Name, Page: page}
+	if err := s.c.DB.QueryRowContext(ctx, `SELECT l.text FROM layer1_text l JOIN documents_built d ON d.file_id = l.file_id
+WHERE l.file_id = $1 AND l.page = $2 AND d.matter_id = $3`, fileID, page, matterID).Scan(&out.Text); err != nil {
+		return sourcePage{}, err
+	}
+	out.Exhibit = s.exhibitNumber(ctx, tok, fileID)
+	return out, nil
+}
+
+func (s *Server) sourceFor(w http.ResponseWriter, r *http.Request, v viewer, matterID, fileID, pageRaw string, asPage bool) {
+	if !s.requireMatter(w, r, v, matterID) {
+		return
+	}
+	page, err := strconv.Atoi(pageRaw)
+	if err != nil || page < one {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": "invalid_input", "message": "page is a page number"})
+		return
+	}
+	src, err := s.loadSource(r.Context(), v.Token, matterID, fileID, page)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, errMatterMismatch) || isStatus(err, http.StatusNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"code": "not_found", "message": "that page is not in the wiki"})
+			return
+		}
+		writeJSON(w, http.StatusBadGateway, map[string]string{"code": "unavailable", "message": "could not read the page"})
+		return
+	}
+	if !asPage {
+		writeJSON(w, http.StatusOK, src)
+		return
+	}
+	cite := citation(wikiFact{FileName: src.FileName, Exhibit: src.Exhibit, Page: src.Page})
+	s.render(w, "Source", template.HTML(`<h1>`+html.EscapeString(cite)+`</h1>`+
+		`<p class="muted">The page exactly as Doc Tender's Markdown copy has it.</p>`+
+		`<pre class="source">`+html.EscapeString(src.Text)+`</pre>`+
+		`<p><a href="`+html.EscapeString(tabURL(matterID, v.Token, ""))+`">Back to the wiki</a></p>`))
+}
+
+func (s *Server) sourcePageHTML(w http.ResponseWriter, r *http.Request, v viewer) {
+	q := r.URL.Query()
+	s.sourceFor(w, r, v, s.matterID(r, v), q.Get("file_id"), q.Get("page"), true)
+}
+
+func (s *Server) sourceAPI(w http.ResponseWriter, r *http.Request, v viewer) {
+	s.sourceFor(w, r, v, r.PathValue("matter_id"), r.PathValue("file_id"), r.PathValue("page"), false)
 }
 
 // postFields are the hidden fields every form on a module page posts: the frame's CSRF
@@ -519,11 +634,7 @@ func (s *Server) exportAPI(w http.ResponseWriter, r *http.Request, v viewer) {
 		if f.Privileged {
 			b.WriteString("[privileged] ")
 		}
-		cite := fmt.Sprintf("%s, p. %d", f.FileName, f.Page)
-		if f.Exhibit != "" {
-			cite = fmt.Sprintf("Ex. %s, p. %d", f.Exhibit, f.Page)
-		}
-		b.WriteString(fmt.Sprintf("- (%s) %s [source: %s]\n", f.Declarant, f.Text, cite))
+		b.WriteString(fmt.Sprintf("- (%s) %s [source: %s]\n", f.Declarant, f.Text, citation(f)))
 	}
 	name := "matter" + suffix + ".md"
 	fileID, err := s.publishMarkdown(r.Context(), v.Token, matterID, name, []byte(b.String()))
