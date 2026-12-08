@@ -210,7 +210,10 @@ func (f *aiFake) reply(system, prompt string) string {
 			break
 		}
 	}
-	if override, ok := f.extra[task]; ok {
+	f.kit.aiMu.Lock()
+	override, ok := f.extra[task]
+	f.kit.aiMu.Unlock()
+	if ok {
 		return override
 	}
 	doc := prompt
@@ -349,6 +352,13 @@ func (k *kit) aiLog() []aiRequest {
 	out := make([]aiRequest, len(k.aiCalls))
 	copy(out, k.aiCalls)
 	return out
+}
+
+// setReply makes the fake AI answer task with body from now on.
+func (k *kit) setReply(task, body string) {
+	k.aiMu.Lock()
+	k.ai.extra[task] = body
+	k.aiMu.Unlock()
 }
 
 func (k *kit) clearAILog() {

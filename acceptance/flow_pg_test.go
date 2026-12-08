@@ -148,3 +148,60 @@ func (k *kit) pressRebuild(page, fileID string) {
 	}
 	k.t.Fatalf("no Rebuild form for %s in %s", fileID, page)
 }
+
+// A fact the passes return without a declarant, or on a page the document doesn't
+// have, can't show its source, so it is left out and the run says how many. Every kept
+// fact, reported speech included, sits on a wiki page.
+func TestFacts_withoutSourceLeftOut(t *testing.T) {
+	k := installed(t)
+	w := k.world()
+	fileID, versionID := k.uploadFile(coretest.Attorney, w.Matter, "avery-deposition.txt", []byte(depositionMD))
+	k.SeedMarkdownRendition(k.Attorney, fileID, versionID, depositionMD)
+	k.setReply(matterwiki.TaskAssertions, `{"assertions":[
+{"page":1,"declarant":"Avery Sample","text":"I was at the intersection of Main and Oak.","kind":"assertion"},
+{"page":9,"declarant":"Avery Sample","text":"A fact on a page the document lacks.","kind":"assertion"},
+{"page":1,"declarant":"  ","text":"A fact nobody said.","kind":"assertion"}]}`)
+	if r := k.do(coretest.Attorney, http.MethodPost, "/api/matters/"+w.Matter+"/files/"+fileID+"/rebuild", w.Matter, nil); r.Code != http.StatusOK {
+		t.Fatalf("rebuild: %d %s", r.Code, r.Body)
+	}
+	db := k.ModuleDB(matterwiki.ID)
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM facts WHERE file_id = $1`, fileID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 3 { // one assertion plus the reported-speech pair
+		t.Fatalf("facts kept: %d want 3", n)
+	}
+	var note string
+	if err := db.QueryRow(`SELECT error FROM runs WHERE file_id = $1 AND state = 'built'`, fileID).Scan(&note); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(note, "left out 2 facts") {
+		t.Fatalf("run note: %q", note)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM facts f WHERE f.file_id = $1 AND NOT EXISTS (SELECT 1 FROM page_facts p WHERE p.fact_id = f.id)`, fileID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("%d facts sit on no wiki page", n)
+	}
+}
+
+// Run history names its document, so staff don't see the runs of an attorney-only file.
+func TestRuns_attorneyOnlyFileHiddenFromStaff(t *testing.T) {
+	k := installed(t)
+	w := k.world()
+	fileID, versionID := k.uploadAttorneyOnlyFile(coretest.Attorney, w.Matter, "secret-depo.txt", []byte(depositionMD))
+	k.SeedMarkdownRendition(k.Attorney, fileID, versionID, depositionMD)
+	if r := k.do(coretest.Attorney, http.MethodPost, "/api/matters/"+w.Matter+"/files/"+fileID+"/rebuild", w.Matter, nil); r.Code != http.StatusOK {
+		t.Fatalf("rebuild: %d %s", r.Code, r.Body)
+	}
+	att := k.do(coretest.Attorney, http.MethodGet, "/api/matters/"+w.Matter+"/runs", w.Matter, nil)
+	if att.Code != http.StatusOK || !strings.Contains(att.Body, fileID) {
+		t.Fatalf("attorney runs: %d %s", att.Code, att.Body)
+	}
+	staff := k.do(coretest.Staff, http.MethodGet, "/api/matters/"+w.Matter+"/runs", w.Matter, nil)
+	if staff.Code != http.StatusOK || strings.Contains(staff.Body, fileID) {
+		t.Fatalf("staff saw an attorney-only file's runs: %d %s", staff.Code, staff.Body)
+	}
+}
