@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -84,26 +85,7 @@ func (s *Server) queueFile(ctx context.Context, tok, fileID, matterID string) er
 	if err != nil {
 		return err
 	}
-	var md *rendition
-	for i := range rends {
-		if rends[i].Kind != "markdown" {
-			continue
-		}
-		if f.CurrentVersionID != "" && rends[i].FileVersionID != f.CurrentVersionID {
-			continue
-		}
-		md = &rends[i]
-		break
-	}
-	if md == nil {
-		// Fall back only when the file has no current version id from the core.
-		for i := range rends {
-			if rends[i].Kind == "markdown" {
-				md = &rends[i]
-				break
-			}
-		}
-	}
+	md := newestMarkdown(rends, f.CurrentVersionID)
 	if md == nil {
 		return nil
 	}
@@ -145,6 +127,23 @@ updated_at = EXCLUDED.updated_at`
 		_, err = s.c.DB.ExecContext(ctx, q, fileID, matterID, md.ID, md.SHA256, md.FileVersionID, s.now())
 	}
 	return err
+}
+
+// newestMarkdown picks the Markdown copy to build from: the newest one Doc Tender made of
+// the file's current version. The core lists renditions oldest first, and a reprocessed
+// version carries more than one. With no current version id, the newest of any version.
+func newestMarkdown(rends []rendition, currentVersionID string) *rendition {
+	var md *rendition
+	for i := range rends {
+		if rends[i].Kind != "markdown" {
+			continue
+		}
+		if currentVersionID != "" && rends[i].FileVersionID != currentVersionID {
+			continue
+		}
+		md = &rends[i]
+	}
+	return md
 }
 
 func (s *Server) markTrashed(ctx context.Context, fileID string) error {
@@ -279,17 +278,22 @@ VALUES ($1,$2,$3,$4,'running',$5,NULL,'')`, runID, matterID, fileID, trigger, s.
 	docText := string(doc)
 
 	structRaw, err := s.createAICall(ctx, tok, TaskStructure, matterID,
-		docText+"\n\n---\nReturn JSON with pages[{page,start,end}] covering the whole document without changing its bytes, and sections[{title,slug,page}].",
+		docText+"\n\n---\nReturn JSON with sections[{title,slug,page}], and, only when the document has no \"## Page N\" headings, pages[{page,start,end}] as byte ranges covering the whole document without changing its bytes.",
 		"TASK: "+TaskStructure+"\nYou structure one legal document. The prompt starts with the document byte-identical.")
 	if err != nil {
+		if tok == "" && (isStatus(err, http.StatusNotFound) || isStatus(err, http.StatusForbidden)) {
+			return s.holdForViewer(ctx, runID, fileID, err)
+		}
 		return s.failRun(ctx, runID, fileID, err)
 	}
 	var st structureOut
 	if err := json.Unmarshal([]byte(extractJSON(structRaw)), &st); err != nil {
 		return s.failRun(ctx, runID, fileID, fmt.Errorf("structure JSON: %w", err))
 	}
-	if err := validateStructure(docText, st); err != nil {
-		return s.failRun(ctx, runID, fileID, err)
+	pages := pageRanges(docText, st)
+	onPage := map[int]bool{}
+	for _, p := range pages {
+		onPage[p.Page] = true
 	}
 
 	assertRaw, err := s.createAICall(ctx, tok, TaskAssertions, matterID,
@@ -324,7 +328,7 @@ VALUES ($1,$2,$3,$4,'running',$5,NULL,'')`, runID, matterID, fileID, trigger, s.
 		return s.failRun(ctx, runID, fileID, err)
 	}
 
-	for _, p := range st.Pages {
+	for _, p := range pages {
 		id := s.id()
 		text := docText[p.Start:p.End]
 		if _, err := tx.ExecContext(ctx, `INSERT INTO layer1_text (id, file_id, page, text) VALUES ($1,$2,$3,$4)`,
@@ -333,10 +337,10 @@ VALUES ($1,$2,$3,$4,'running',$5,NULL,'')`, runID, matterID, fileID, trigger, s.
 		}
 	}
 	for _, sec := range st.Sections {
-		slug := sec.Slug
-		if slug == "" {
-			slug = slugify(sec.Title)
+		if blank(sec.Title) {
+			continue
 		}
+		slug := sectionSlug(sec.Slug, sec.Title)
 		pageID := s.id()
 		if _, err2 := tx.ExecContext(ctx, `INSERT INTO pages (id, matter_id, slug, title) VALUES ($1,$2,$3,$4)
 ON CONFLICT (matter_id, slug) DO UPDATE SET title = EXCLUDED.title`, pageID, matterID, slug, sec.Title); err2 != nil {
@@ -351,11 +355,16 @@ ON CONFLICT (matter_id, slug) DO UPDATE SET title = EXCLUDED.title`, pageID, mat
 	var stored []factRef
 	privSet, _ := s.privilegeForFile(ctx, tok, fileID)
 
+	// Every fact needs its declarant, its text and a page the document has; a fact the
+	// passes returned without them could not show its source, so it is left out and the
+	// run says how many.
+	dropped := zero
 	for _, a := range as.Assertions {
-		kind := a.Kind
-		if kind == "" {
-			kind = "assertion"
+		if !onPage[a.Page] || blank(a.Declarant) || blank(a.Text) {
+			dropped++
+			continue
 		}
+		kind := "assertion"
 		id := s.id()
 		priv := privSet
 		if _, err := tx.ExecContext(ctx, `INSERT INTO facts (id, file_id, matter_id, page, declarant, text, kind, privileged, created_at)
@@ -363,10 +372,16 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, id, fileID, matterID, a.Page, a.Declarant,
 			return s.failRun(ctx, runID, fileID, err)
 		}
 		stored = append(stored, factRef{ID: id, Text: a.Text})
-		_ = s.linkFactToSection(ctx, tx, matterID, a.Page, id, st)
+		if err := s.linkFactToSection(ctx, tx, matterID, a.Page, id, st); err != nil {
+			return s.failRun(ctx, runID, fileID, err)
+		}
 	}
 
 	for _, pair := range rp.Pairs {
+		if !onPage[pair.Page] || blank(pair.Declarant) || blank(pair.ReportText) || blank(pair.ReportedText) {
+			dropped++
+			continue
+		}
 		reportID := s.id()
 		reportedID := s.id()
 		priv := privSet
@@ -387,6 +402,11 @@ VALUES ($1,$2,$3,$4,$5,$6,'reported',$7,$8)`, reportedID, fileID, matterID, pair
 			return s.failRun(ctx, runID, fileID, err)
 		}
 		stored = append(stored, factRef{ID: reportID, Text: pair.ReportText}, factRef{ID: reportedID, Text: pair.ReportedText})
+		for _, id := range []string{reportID, reportedID} {
+			if err := s.linkFactToSection(ctx, tx, matterID, pair.Page, id, st); err != nil {
+				return s.failRun(ctx, runID, fileID, err)
+			}
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -431,11 +451,19 @@ ON CONFLICT (fact_id, kind) DO UPDATE SET score = EXCLUDED.score, note = EXCLUDE
 	if err != nil {
 		return err
 	}
-	_, err = conn.ExecContext(ctx, `UPDATE runs SET state = 'built', finished_at = $2 WHERE id = $1`, runID, s.now())
+	note := ""
+	if dropped > zero {
+		note = fmt.Sprintf("left out %d facts that had no declarant, no text or no page in the document", dropped)
+	}
+	_, err = conn.ExecContext(ctx, `UPDATE runs SET state = 'built', finished_at = $2, error = $3 WHERE id = $1`, runID, s.now(), note)
 	if err != nil {
 		return err
 	}
-	_ = s.createEvent(ctx, tok, "wiki.document_built", matterID, "Wiki built for a document")
+	if err := s.createEvent(ctx, tok, "wiki.document_built", matterID, "Wiki built for a document"); err != nil {
+		// The wiki is built; the timeline event is the only part missing, so say so in
+		// the log rather than fail the document.
+		s.c.Log.Printf("matter-wiki: wiki.document_built for %s: %v", fileID, err)
+	}
 	return nil
 }
 
@@ -451,7 +479,23 @@ func (s *Server) rollbackFacts(ctx context.Context, fileID string) error {
 	return tx.Commit()
 }
 
+// holdForViewer ends a background run the core refused to give an AI pass (it runs no
+// matter AI call for the module's service principal yet). The document stays queued so a
+// person's Rebuild builds it under their own context token; the run records why.
+func (s *Server) holdForViewer(ctx context.Context, runID, fileID string, aiErr error) error {
+	ctx = context.WithoutCancel(ctx)
+	msg := truncateErr(fmt.Errorf("%s: %w", waitingNote, aiErr))
+	_, _ = s.c.DB.ExecContext(ctx, `UPDATE runs SET state = 'failed', finished_at = $2, error = $3 WHERE id = $1`, runID, s.now(), msg)
+	_, err := s.c.DB.ExecContext(ctx, `UPDATE documents_built SET state = 'queued', error = $2, updated_at = $3 WHERE file_id = $1`, fileID, waitingNote, s.now())
+	return err
+}
+
+// waitingNote is the build status a document shows while it waits for a person's Rebuild.
+const waitingNote = "waiting for Rebuild: the core does not yet run background AI calls on a matter"
+
 func (s *Server) failRun(ctx context.Context, runID, fileID string, buildErr error) error {
+	// A cancelled request must still record the failure, or the document stays "building".
+	ctx = context.WithoutCancel(ctx)
 	msg := truncateErr(buildErr)
 	_, _ = s.c.DB.ExecContext(ctx, `UPDATE runs SET state = 'failed', finished_at = $2, error = $3 WHERE id = $1`, runID, s.now(), msg)
 	_, _ = s.c.DB.ExecContext(ctx, `UPDATE documents_built SET state = 'failed', error = $2, updated_at = $3 WHERE file_id = $1`, fileID, msg, s.now())
@@ -476,16 +520,78 @@ OR to_fact_id IN (SELECT id FROM facts WHERE file_id = $1)`, fileID); err != nil
 	return err
 }
 
+type pageRange struct {
+	Page, Start, End int
+}
+
+// pageRanges splits the document into its layer 1 pages, which join back into the
+// document byte for byte. Doc Tender marks each page of its Markdown copy with a
+// "## Page N" heading, so those headings are the pages: each page runs from its heading
+// to the next, and anything before the first heading (the copy's header) stays on the
+// first page. A document without page headings takes the structure pass's byte ranges
+// when they reproduce it exactly, and is otherwise one page.
+func pageRanges(doc string, st structureOut) []pageRange {
+	if heads := pageHeadings(doc); len(heads) > zero {
+		out := make([]pageRange, zero, len(heads))
+		for i, h := range heads {
+			start, end := h.Start, len(doc)
+			if i == zero {
+				start = zero
+			}
+			if i+one < len(heads) {
+				end = heads[i+one].Start
+			}
+			out = append(out, pageRange{Page: h.Page, Start: start, End: end})
+		}
+		return out
+	}
+	if validateStructure(doc, st) == nil {
+		out := make([]pageRange, zero, len(st.Pages))
+		for _, p := range st.Pages {
+			out = append(out, pageRange{Page: p.Page, Start: p.Start, End: p.End})
+		}
+		return out
+	}
+	return []pageRange{{Page: one, Start: zero, End: len(doc)}}
+}
+
+// pageHeadings finds Doc Tender's "## Page N" lines with their byte offsets. Numbers
+// must rise, as Doc Tender writes them; anything else is not read as page headings.
+func pageHeadings(doc string) []pageRange {
+	var out []pageRange
+	for off := zero; off < len(doc); {
+		end := strings.IndexByte(doc[off:], '\n')
+		line := doc[off:]
+		next := len(doc)
+		if end >= zero {
+			line = doc[off : off+end]
+			next = off + end + one
+		}
+		if rest, ok := strings.CutPrefix(strings.TrimRight(line, "\r"), "## Page "); ok {
+			if n, err := strconv.Atoi(rest); err == nil && n >= one {
+				if len(out) > zero && n <= out[len(out)-one].Page {
+					return nil
+				}
+				out = append(out, pageRange{Page: n, Start: off})
+			}
+		}
+		off = next
+	}
+	return out
+}
+
 func validateStructure(doc string, st structureOut) error {
 	if len(st.Pages) == zero {
 		return fmt.Errorf("structure returned no pages")
 	}
 	var b strings.Builder
 	last := zero
+	seen := map[int]bool{}
 	for _, p := range st.Pages {
-		if p.Page < one || p.Start < zero || p.End < p.Start || p.End > len(doc) {
+		if p.Page < one || seen[p.Page] || p.Start < zero || p.End < p.Start || p.End > len(doc) {
 			return fmt.Errorf("bad page range page=%d start=%d end=%d len=%d", p.Page, p.Start, p.End, len(doc))
 		}
+		seen[p.Page] = true
 		if p.Start != last {
 			return fmt.Errorf("page ranges must be contiguous from 0; gap at %d", p.Start)
 		}
@@ -498,6 +604,8 @@ func validateStructure(doc string, st structureOut) error {
 	return nil
 }
 
+func blank(v string) bool { return strings.TrimSpace(v) == "" }
+
 func extractJSON(s string) string {
 	s = strings.TrimSpace(s)
 	if i := strings.Index(s, "{"); i >= zero {
@@ -506,6 +614,15 @@ func extractJSON(s string) string {
 		}
 	}
 	return s
+}
+
+// sectionSlug is the wiki page slug for a section: the pass's slug, cleaned, or the
+// title's when the pass gave none.
+func sectionSlug(slug, title string) string {
+	if blank(slug) {
+		return slugify(title)
+	}
+	return slugify(slug)
 }
 
 func slugify(title string) string {
@@ -525,17 +642,18 @@ func slugify(title string) string {
 }
 
 func (s *Server) linkFactToSection(ctx context.Context, tx *sql.Tx, matterID string, page int, factID string, st structureOut) error {
+	// A fact belongs to the section that is open on its page: the last section that
+	// starts on or before it. Facts before any section go on the Facts page.
 	title := "Facts"
 	slug := "facts"
+	best := zero
 	for _, sec := range st.Sections {
-		if sec.Page == page {
-			title = sec.Title
-			slug = sec.Slug
-			if slug == "" {
-				slug = slugify(title)
-			}
-			break
+		if blank(sec.Title) || sec.Page > page || sec.Page < best {
+			continue
 		}
+		best = sec.Page
+		title = sec.Title
+		slug = sectionSlug(sec.Slug, sec.Title)
 	}
 	pageID := s.id()
 	if _, err := tx.ExecContext(ctx, `INSERT INTO pages (id, matter_id, slug, title) VALUES ($1,$2,$3,$4)

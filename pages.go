@@ -58,21 +58,27 @@ func (s *Server) matterPage(w http.ResponseWriter, r *http.Request, v viewer) {
 		s.render(w, "Wiki", template.HTML(`<p class="err">Could not load the wiki.</p>`))
 		return
 	}
-	csrf := `<input type="hidden" name="csrf" value="` + html.EscapeString(r.Header.Get(modulekit.FrameSessionCSRFHeader)) + `">`
+	hidden := postFields(r, v)
 	var b strings.Builder
 	b.WriteString(`<h1>Wiki</h1>`)
 	b.WriteString(`<p class="muted">Every fact shows its source and declarant. Filter by declarant, document or relevance.</p>`)
 	b.WriteString(`<div class="actions">`)
 	b.WriteString(`<form method="post" action="` + Prefix + `/api/matters/` + url.PathEscape(matterID) + `/rebuild">`)
-	b.WriteString(csrf)
-	b.WriteString(`<input type="hidden" name="context" value="` + html.EscapeString(v.Token) + `">`)
+	b.WriteString(hidden)
 	b.WriteString(`<button type="submit">Rebuild from documents</button></form>`)
-	b.WriteString(`<form method="post" action="` + Prefix + `/api/matters/` + url.PathEscape(matterID) + `/export">`)
-	b.WriteString(csrf)
-	b.WriteString(`<input type="hidden" name="context" value="` + html.EscapeString(v.Token) + `">`)
-	b.WriteString(`<button type="submit">Export</button></form>`)
+	if hasRole(v.Roles, "attorney") {
+		b.WriteString(`<form method="post" action="` + Prefix + `/api/matters/` + url.PathEscape(matterID) + `/export">`)
+		b.WriteString(hidden)
+		b.WriteString(`<button type="submit">Export</button></form>`)
+	}
 	b.WriteString(`</div>`)
+	if notice := r.URL.Query().Get("notice"); notices[notice] != "" {
+		b.WriteString(`<p class="notice">` + html.EscapeString(notices[notice]) + `</p>`)
+	}
+	// The core opens this frame with the context token in its address; the filter form
+	// carries it on so a filtered view still opens.
 	b.WriteString(`<form class="filters" method="get"><input type="hidden" name="matter_id" value="` + html.EscapeString(matterID) + `">`)
+	b.WriteString(`<input type="hidden" name="context" value="` + html.EscapeString(v.Token) + `">`)
 	b.WriteString(`<label>Declarant <input name="declarant" value="` + html.EscapeString(decl) + `"></label>`)
 	b.WriteString(`<label>Document <input name="file_id" value="` + html.EscapeString(fileFilter) + `"></label>`)
 	b.WriteString(`<label>Min relevance <input name="min_score" value="` + strconv.Itoa(minScore) + `"></label>`)
@@ -81,9 +87,11 @@ func (s *Server) matterPage(w http.ResponseWriter, r *http.Request, v viewer) {
 	b.WriteString(`<h2>Build status</h2><ul class="status-list">`)
 	for _, d := range data.Documents {
 		b.WriteString(`<li><strong>` + html.EscapeString(d.Name) + `</strong> — ` + html.EscapeString(d.State))
+		if d.Error != "" {
+			b.WriteString(` <span class="muted">(` + html.EscapeString(d.Error) + `)</span>`)
+		}
 		b.WriteString(` <form style="display:inline" method="post" action="` + Prefix + `/api/matters/` + url.PathEscape(matterID) + `/files/` + url.PathEscape(d.FileID) + `/rebuild">`)
-		b.WriteString(csrf)
-		b.WriteString(`<input type="hidden" name="context" value="` + html.EscapeString(v.Token) + `">`)
+		b.WriteString(hidden)
 		b.WriteString(`<button type="submit">Rebuild</button></form>`)
 		b.WriteString(`</li>`)
 	}
@@ -109,17 +117,117 @@ func (s *Server) matterPage(w http.ResponseWriter, r *http.Request, v viewer) {
 	s.render(w, "Wiki", template.HTML(b.String()))
 }
 
+// postFields are the hidden fields every form on a module page posts: the frame's CSRF
+// token, the viewer's context token, and _return so the endpoint answers a person's
+// form by going back to the Wiki tab instead of with JSON.
+func postFields(r *http.Request, v viewer) string {
+	return `<input type="hidden" name="csrf" value="` + html.EscapeString(r.Header.Get(modulekit.FrameSessionCSRFHeader)) + `">` +
+		`<input type="hidden" name="context" value="` + html.EscapeString(v.Token) + `">` +
+		`<input type="hidden" name="_return" value="wiki">`
+}
+
+// notices are the plain-words results a form shows back on the Wiki tab.
+var notices = map[string]string{
+	"rebuilt":  "The wiki was rebuilt from the documents.",
+	"building": "That document is already building; it rebuilds again from its newest copy when the build ends.",
+	"exported": "The export was saved on the matter as an attorney-only work-product file.",
+}
+
+// formReturn says whether a request is a person's form post that should go back to the
+// Wiki tab. Agents post JSON or no _return field and get JSON.
+func formReturn(r *http.Request) bool {
+	if r.Method != http.MethodPost {
+		return false
+	}
+	ct := r.Header.Get("Content-Type")
+	if !strings.HasPrefix(ct, "application/x-www-form-urlencoded") && !strings.HasPrefix(ct, "multipart/form-data") {
+		return false
+	}
+	_ = r.ParseForm()
+	return r.PostFormValue("_return") == "wiki"
+}
+
+// tabURL is the Wiki tab for the matter, with the viewer's context token in its address
+// the way the core opens the frame.
+func tabURL(matterID, tok, notice string) string {
+	q := url.Values{"matter_id": {matterID}, "context": {tok}}
+	if notice != "" {
+		q.Set("notice", notice)
+	}
+	return Prefix + "/matter?" + q.Encode()
+}
+
+// answer ends a write: a person's form goes back to the Wiki tab with a notice; an agent
+// gets the JSON body.
+func (s *Server) answer(w http.ResponseWriter, r *http.Request, v viewer, matterID string, status int, notice string, body any) {
+	if formReturn(r) {
+		http.Redirect(w, r, tabURL(matterID, v.Token, notice), http.StatusSeeOther)
+		return
+	}
+	writeJSON(w, status, body)
+}
+
+// refuse ends a write that failed: a person's form gets a page saying what went wrong
+// with a way back to the Wiki tab; an agent gets the JSON problem.
+func (s *Server) refuse(w http.ResponseWriter, r *http.Request, v viewer, matterID string, status int, code, message string) {
+	if formReturn(r) && matterID != "" {
+		w.WriteHeader(status)
+		s.render(w, "Wiki", template.HTML(`<h1>Wiki</h1><p class="err">`+html.EscapeString(message)+`</p>`+
+			`<p><a href="`+html.EscapeString(tabURL(matterID, v.Token, ""))+`">Back to the wiki</a></p>`))
+		return
+	}
+	writeJSON(w, status, map[string]string{"code": code, "message": message})
+}
+
 func (s *Server) rebuildAllPage(w http.ResponseWriter, r *http.Request, v viewer) {
 	matterID := s.matterID(r, v)
-	s.render(w, "Rebuild", template.HTML(`<h1>Rebuild from documents</h1><p class="muted">Use the Rebuild button on the Wiki tab, or POST `+Prefix+`/api/matters/`+html.EscapeString(matterID)+`/rebuild.</p>`))
+	if !s.requireMatter(w, r, v, matterID) {
+		return
+	}
+	s.render(w, "Rebuild from documents", template.HTML(`<h1>Rebuild from documents</h1>`+
+		`<p class="muted">Builds the wiki again from the newest Markdown copy of every document on the matter. Each document runs four AI passes.</p>`+
+		`<form method="post" action="`+Prefix+`/api/matters/`+url.PathEscape(matterID)+`/rebuild">`+postFields(r, v)+
+		`<button type="submit">Rebuild from documents</button></form>`))
 }
 
 func (s *Server) rebuildOnePage(w http.ResponseWriter, r *http.Request, v viewer) {
-	s.render(w, "Rebuild document", template.HTML(`<h1>Rebuild document</h1><p class="muted">Pick Rebuild beside a document on the Wiki tab.</p>`))
+	matterID := s.matterID(r, v)
+	if !s.requireMatter(w, r, v, matterID) {
+		return
+	}
+	files, err := s.listMatterFiles(r.Context(), v.Token, matterID)
+	if err != nil {
+		s.render(w, "Rebuild document", template.HTML(`<p class="err">Could not list the matter's documents.</p>`))
+		return
+	}
+	var b strings.Builder
+	b.WriteString(`<h1>Rebuild document</h1><p class="muted">Rebuilding one document replaces only that document's facts and keeps the run history.</p>`)
+	if len(files) == zero {
+		b.WriteString(`<p>No documents on this matter.</p>`)
+	}
+	b.WriteString(`<ul class="status-list">`)
+	for _, f := range files {
+		b.WriteString(`<li><strong>` + html.EscapeString(f.Name) + `</strong> <form style="display:inline" method="post" action="` +
+			Prefix + `/api/matters/` + url.PathEscape(matterID) + `/files/` + url.PathEscape(f.ID) + `/rebuild">` + postFields(r, v) +
+			`<button type="submit">Rebuild</button></form></li>`)
+	}
+	b.WriteString(`</ul>`)
+	s.render(w, "Rebuild document", template.HTML(b.String()))
 }
 
 func (s *Server) exportPage(w http.ResponseWriter, r *http.Request, v viewer) {
-	s.render(w, "Export wiki", template.HTML(`<h1>Export wiki</h1><p class="muted">Attorney-only work product. Use Export on the Wiki tab.</p>`))
+	matterID := s.matterID(r, v)
+	if !s.requireMatter(w, r, v, matterID) {
+		return
+	}
+	if !hasRole(v.Roles, "attorney") {
+		s.render(w, "Export wiki", template.HTML(`<h1>Export wiki</h1><p class="muted">Export is for attorneys: it is attorney-only work product.</p>`))
+		return
+	}
+	s.render(w, "Export wiki", template.HTML(`<h1>Export wiki</h1>`+
+		`<p class="muted">Saves the wiki as a Markdown file on the matter, attorney-only and marked work product, with privileged facts flagged.</p>`+
+		`<form method="post" action="`+Prefix+`/api/matters/`+url.PathEscape(matterID)+`/export">`+postFields(r, v)+
+		`<button type="submit">Export</button></form>`))
 }
 
 type wikiFact struct {
@@ -275,7 +383,7 @@ func (s *Server) rebuildAllAPI(w http.ResponseWriter, r *http.Request, v viewer)
 	}
 	files, err := s.listMatterFiles(r.Context(), v.Token, matterID)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"code": "unavailable", "message": "could not list files"})
+		s.refuse(w, r, v, matterID, http.StatusBadGateway, "unavailable", "Could not list the matter's documents.")
 		return
 	}
 	for _, f := range files {
@@ -284,15 +392,15 @@ func (s *Server) rebuildAllAPI(w http.ResponseWriter, r *http.Request, v viewer)
 				_ = s.recordSkippedRun(r.Context(), matterID, f.ID, "rebuild_all", err)
 				continue
 			}
-			writeJSON(w, http.StatusBadGateway, map[string]string{"code": "unavailable", "message": err.Error()})
+			s.refuse(w, r, v, matterID, http.StatusBadGateway, "unavailable", err.Error())
 			return
 		}
 	}
 	if err := s.buildQueued(r.Context(), v.Token, matterID, "", "rebuild_all"); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"code": "internal", "message": err.Error()})
+		s.refuse(w, r, v, matterID, http.StatusInternalServerError, "internal", "A document did not build: "+err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	s.answer(w, r, v, matterID, http.StatusOK, "rebuilt", map[string]any{"ok": true})
 }
 
 // recordSkippedRun logs a rebuild-all file that answered not_found so the run
@@ -314,24 +422,24 @@ func (s *Server) rebuildOneAPI(w http.ResponseWriter, r *http.Request, v viewer)
 	_ = s.c.DB.QueryRowContext(r.Context(), `SELECT state FROM documents_built WHERE file_id = $1`, fileID).Scan(&before)
 	if err := s.queueFile(r.Context(), v.Token, fileID, matterID); err != nil {
 		if errors.Is(err, errMatterMismatch) || errors.Is(err, errNoMatter) || isStatus(err, http.StatusNotFound) {
-			writeJSON(w, http.StatusNotFound, map[string]string{"code": "not_found", "message": "file not found for this matter"})
+			s.refuse(w, r, v, matterID, http.StatusNotFound, "not_found", "file not found for this matter")
 			return
 		}
-		writeJSON(w, http.StatusBadGateway, map[string]string{"code": "unavailable", "message": err.Error()})
+		s.refuse(w, r, v, matterID, http.StatusBadGateway, "unavailable", err.Error())
 		return
 	}
 	var afterQueue string
 	_ = s.c.DB.QueryRowContext(r.Context(), `SELECT state FROM documents_built WHERE file_id = $1`, fileID).Scan(&afterQueue)
 	if before == "building" && afterQueue == "building" {
 		// Another build owns this file; do not overlap facts with its overlays.
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": "already building"})
+		s.answer(w, r, v, matterID, http.StatusOK, "building", map[string]any{"ok": true, "status": "already building"})
 		return
 	}
 	if err := s.buildQueued(r.Context(), v.Token, matterID, fileID, "rebuild_one"); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"code": "internal", "message": err.Error()})
+		s.refuse(w, r, v, matterID, http.StatusInternalServerError, "internal", "The document did not build: "+err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	s.answer(w, r, v, matterID, http.StatusOK, "rebuilt", map[string]any{"ok": true})
 }
 
 func (s *Server) exportAPI(w http.ResponseWriter, r *http.Request, v viewer) {
@@ -341,12 +449,12 @@ func (s *Server) exportAPI(w http.ResponseWriter, r *http.Request, v viewer) {
 	}
 	// Attorney-only export (SPEC §14.3); admins are not included.
 	if !hasRole(v.Roles, "attorney") {
-		writeJSON(w, http.StatusForbidden, map[string]string{"code": "not_allowed", "message": "export is attorney-only"})
+		s.refuse(w, r, v, matterID, http.StatusForbidden, "not_allowed", "export is attorney-only")
 		return
 	}
 	data, err := s.loadWiki(r.Context(), v.Token, matterID, "", "", zero)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"code": "internal", "message": "could not load wiki"})
+		s.refuse(w, r, v, matterID, http.StatusInternalServerError, "internal", "could not load wiki")
 		return
 	}
 	suffix, _ := s.moduleSetting(r.Context(), v.Token, "export_filename_suffix")
@@ -369,10 +477,10 @@ func (s *Server) exportAPI(w http.ResponseWriter, r *http.Request, v viewer) {
 	name := "matter" + suffix + ".md"
 	fileID, err := s.publishMarkdown(r.Context(), v.Token, matterID, name, []byte(b.String()))
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"code": "unavailable", "message": err.Error()})
+		s.refuse(w, r, v, matterID, http.StatusBadGateway, "unavailable", "The export could not be saved: "+err.Error())
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"file_id": fileID, "name": name, "work_product": true, "attorney_only": true})
+	s.answer(w, r, v, matterID, http.StatusCreated, "exported", map[string]any{"file_id": fileID, "name": name, "work_product": true, "attorney_only": true})
 }
 
 func (s *Server) runsAPI(w http.ResponseWriter, r *http.Request, v viewer) {
@@ -387,19 +495,40 @@ func (s *Server) runsAPI(w http.ResponseWriter, r *http.Request, v viewer) {
 		return
 	}
 	defer rows.Close()
-	var items []map[string]any
+	type runRow struct {
+		id, fileID, trigger, state, errMsg string
+		started, finished                  any
+	}
+	var all []runRow
 	for rows.Next() {
-		var id, fileID, trigger, state, errMsg string
-		var started, finished any
-		if err := rows.Scan(&id, &fileID, &trigger, &state, &started, &finished, &errMsg); err != nil {
+		var x runRow
+		if err := rows.Scan(&x.id, &x.fileID, &x.trigger, &x.state, &x.started, &x.finished, &x.errMsg); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"code": "internal", "message": "could not list runs"})
 			return
 		}
-		items = append(items, map[string]any{"id": id, "file_id": fileID, "trigger": trigger, "state": state, "started_at": started, "finished_at": finished, "error": errMsg})
+		all = append(all, x)
 	}
 	if err := rows.Err(); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"code": "internal", "message": "could not list runs"})
 		return
+	}
+	rows.Close()
+	// A run names its document; leave out the runs of documents this viewer can't read
+	// (an attorney-only file for staff), as the core decides.
+	readable := map[string]bool{}
+	items := []map[string]any{}
+	for _, x := range all {
+		ok, seen := readable[x.fileID]
+		if !seen {
+			_, err := s.getFile(r.Context(), v.Token, x.fileID)
+			ok = err == nil
+			readable[x.fileID] = ok
+		}
+		if !ok {
+			continue
+		}
+		id, fileID, trigger, state, errMsg, started, finished := x.id, x.fileID, x.trigger, x.state, x.errMsg, x.started, x.finished
+		items = append(items, map[string]any{"id": id, "file_id": fileID, "trigger": trigger, "state": state, "started_at": started, "finished_at": finished, "error": errMsg})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }

@@ -42,8 +42,17 @@ func (s *Server) handleEvent(ctx context.Context, ev EventPayload) (bool, error)
 	}
 
 	tok := "" // service principal; CORE-30 rendition reads as service
-	switch ev.Action {
-	case "file.created", "file.version_created", "doc_tender.category_updated":
+	switch {
+	case ev.Action == "doc_tender.category_updated" && ev.RecordType != "file":
+		// The core sends this for a change to a Doc Tender category definition, not to a
+		// file; it names no document to build. Record it so the core stops retrying.
+		if err := s.recordEvent(ctx, ev); err != nil {
+			return true, err
+		}
+	case ev.Action == "file.created", ev.Action == "file.version_created",
+		ev.Action == "doc_tender.published", ev.Action == "doc_tender.category_updated":
+		// doc_tender.published is the moment Doc Tender's Markdown copy of the file
+		// exists; file.created and file.version_created usually arrive before it.
 		if err := s.queueFile(ctx, tok, ev.RecordID, ev.MatterID); err != nil {
 			// Walled matters and files with no matter are not_found / refused for the
 			// service principal; acknowledge so the core does not retry forever.
@@ -60,7 +69,7 @@ func (s *Server) handleEvent(ctx context.Context, ev EventPayload) (bool, error)
 			return true, err
 		}
 		s.queueBuild(tok, ev.MatterID, ev.RecordID, ev.Action)
-	case "file.trashed":
+	case ev.Action == "file.trashed":
 		if err := s.markTrashed(ctx, ev.RecordID); err != nil {
 			return true, err
 		}

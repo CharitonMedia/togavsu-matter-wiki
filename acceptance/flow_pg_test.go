@@ -1,0 +1,150 @@
+package acceptance
+
+import (
+	"html"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"testing"
+
+	matterwiki "github.com/CharitonMedia/togavsu-matter-wiki"
+	"github.com/CharitonMedia/togavsu/pkg/modulekit"
+	"github.com/CharitonMedia/togavsu/pkg/modulekit/coretest"
+)
+
+// markdownOf reads the newest Markdown rendition Doc Tender published for a file.
+func (k *kit) markdownOf(fileID string) (renditionID, body string) {
+	k.t.Helper()
+	r := k.Attorney.Must(http.StatusOK, "GET", "/api/v1/files/"+fileID+"/renditions", nil)
+	data, _ := r.JSON["data"].([]any)
+	for _, raw := range data {
+		m, _ := raw.(map[string]any)
+		if m["kind"] == "markdown" {
+			renditionID, _ = m["id"].(string)
+		}
+	}
+	if renditionID == "" {
+		k.t.Fatalf("no markdown rendition on %s: %s", fileID, r.Body)
+	}
+	dl := k.OpenMarkdownRendition(k.Attorney, fileID, renditionID)
+	defer dl.Close()
+	b, err := io.ReadAll(dl.Body)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	return renditionID, string(b)
+}
+
+// The whole path a firm sees: a file arrives, Doc Tender publishes its Markdown copy,
+// the core delivers the event, and the wiki builds from that copy with every fact
+// citing its document and page. No person presses Rebuild.
+func TestFlow_docTenderPublishBuildsWiki(t *testing.T) {
+	k := installed(t)
+	w := k.world()
+	fileID, _ := k.uploadFile(coretest.Attorney, w.Matter, "avery-deposition.txt", []byte(depositionMD))
+	_ = k.DeliverEvents()
+	k.srv.Wait()
+	if n := k.RunDocTender(); n == 0 {
+		t.Fatal("Doc Tender ran no job for the new file")
+	}
+	renditionID, md := k.markdownOf(fileID)
+	k.clearAILog()
+	_ = k.DeliverEvents()
+	k.srv.Wait()
+
+	db := k.ModuleDB(matterwiki.ID)
+	var state, gotRendition, errMsg string
+	if err := db.QueryRow(`SELECT state, rendition_id, error FROM documents_built WHERE file_id = $1`, fileID).Scan(&state, &gotRendition, &errMsg); err != nil {
+		t.Fatalf("the published rendition queued no build: %v; log=%s", err, k.logs.String())
+	}
+	if gotRendition != renditionID {
+		t.Fatalf("queued rendition %s, want the published %s", gotRendition, renditionID)
+	}
+	if !modulekit.RuntimeSupported(serviceAICriterion) {
+		// Core gap: createAiCall answers not_found for the module's service principal on
+		// a matter, so the background build waits, queued, for a person's Rebuild. It must
+		// say so on the tab and not show as failed.
+		if state != "queued" || !strings.Contains(errMsg, "waiting for Rebuild") {
+			t.Fatalf("state=%s error=%q want queued and waiting for Rebuild; log=%s", state, errMsg, k.logs.String())
+		}
+		tab := k.Tab(coretest.Attorney, matterwiki.ID, "wiki", w.Matter)
+		if tab.Code != http.StatusOK || !strings.Contains(tab.Body, "waiting for Rebuild") {
+			t.Fatalf("wiki tab does not say the document waits: %d %s", tab.Code, tab.Body)
+		}
+		k.clearAILog()
+		k.pressRebuild(tab.Body, fileID)
+		if err := db.QueryRow(`SELECT state, error FROM documents_built WHERE file_id = $1`, fileID).Scan(&state, &errMsg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if state != "built" {
+		t.Fatalf("state=%s want built (error %q); log=%s", state, errMsg, k.logs.String())
+	}
+	var layer string
+	if err := db.QueryRow(`SELECT string_agg(text, '' ORDER BY page) FROM layer1_text WHERE file_id = $1`, fileID).Scan(&layer); err != nil {
+		t.Fatal(err)
+	}
+	if layer != md {
+		t.Fatalf("layer 1 is not the rendition byte for byte:\n got %q\nwant %q", layer, md)
+	}
+	calls := k.aiLog()
+	if len(calls) != 4 {
+		t.Fatalf("want 4 passes, got %d", len(calls))
+	}
+	for _, c := range calls {
+		if !strings.HasPrefix(c.Prompt, md) {
+			t.Fatalf("pass did not start with the rendition unchanged: %q", c.Prompt[:min(80, len(c.Prompt))])
+		}
+	}
+	var bad int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM facts f WHERE f.file_id = $1 AND (f.declarant = '' OR NOT EXISTS (
+SELECT 1 FROM layer1_text l WHERE l.file_id = f.file_id AND l.page = f.page))`, fileID).Scan(&bad); err != nil {
+		t.Fatal(err)
+	}
+	if bad != 0 {
+		t.Fatalf("%d facts lack a declarant or cite a page the document does not have", bad)
+	}
+	if n := k.Count(`SELECT COUNT(*) FROM core.events WHERE action = 'wiki.document_built' AND matter_id = $1`, w.Matter); n != 1 {
+		t.Fatalf("want one wiki.document_built event, got %d; log=%s", n, k.logs.String())
+	}
+	// The Wiki tab, opened the way the core frames it, shows the facts.
+	page := k.Tab(coretest.Attorney, matterwiki.ID, "wiki", w.Matter)
+	if page.Code != http.StatusOK || !strings.Contains(page.Body, "I was at the intersection") {
+		t.Fatalf("wiki tab: %d %s", page.Code, page.Body)
+	}
+}
+
+// serviceAICriterion is the runtime criterion package/pending.yaml holds the background
+// build on: createAiCall on a matter for the module's service principal.
+const serviceAICriterion = "ai.service_matter_calls"
+
+var formRe = regexp.MustCompile(`(?s)<form\b[^>]*action="([^"]+)"[^>]*>(.*?)</form>`)
+var fieldRe = regexp.MustCompile(`<input type="hidden" name="([^"]+)" value="([^"]*)">`)
+
+// pressRebuild submits the Rebuild form for one document from a page the core framed,
+// the way a person's browser does, and checks the answer goes back to the Wiki tab.
+func (k *kit) pressRebuild(page, fileID string) {
+	k.t.Helper()
+	for _, m := range formRe.FindAllStringSubmatch(page, -1) {
+		action := html.UnescapeString(m[1])
+		if !strings.HasSuffix(action, "/files/"+fileID+"/rebuild") {
+			continue
+		}
+		fields := url.Values{}
+		for _, f := range fieldRe.FindAllStringSubmatch(m[2], -1) {
+			fields.Set(f[1], html.UnescapeString(f[2]))
+		}
+		r := k.Attorney.Do(http.MethodPost, action, fields, "X-CSRF-Token", "")
+		if r.Code != http.StatusSeeOther || !strings.HasPrefix(r.Loc, matterwiki.Prefix+"/matter?") {
+			k.t.Fatalf("Rebuild form: %d %q %s", r.Code, r.Loc, r.Body)
+		}
+		back := k.Attorney.Do(http.MethodGet, r.Loc, nil)
+		if back.Code != http.StatusOK || !strings.Contains(back.Body, "rebuilt from the documents") {
+			k.t.Fatalf("back on the Wiki tab: %d %s", back.Code, back.Body)
+		}
+		return
+	}
+	k.t.Fatalf("no Rebuild form for %s in %s", fileID, page)
+}

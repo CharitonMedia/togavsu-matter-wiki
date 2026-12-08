@@ -23,11 +23,14 @@ permissions:
   - scope: doc_tender:read
     reason: Read Markdown renditions Doc Tender made of the matter's files.
   - scope: events:read
-    reason: Hear when files are created, versioned, trashed or re-categorized so the build can queue.
+    reason: Hear when files are created, versioned or trashed, and when Doc Tender publishes a Markdown copy, so the build can queue.
   - scope: ai:use
     reason: Run the four wiki passes (structure, assertions, reported speech, relevance) through createAiCall.
   - scope: settings:read
     reason: Read this module's settings for pass and export behaviour.
+  - scope: events:write
+    required: false
+    reason: Write wiki.document_built on the matter timeline when a document's wiki is built. Without it the wiki still builds.
   - scope: views:discovery.exhibits:read
     required: false
     reason: Show exhibit numbers on citations when discovery is installed and has numbered the file.
@@ -91,12 +94,18 @@ help:
       keywords: [pass, structure, assertions, reported speech, relevance]
       covers: [/modules/matter-wiki/tabs/wiki]
       body: |
-        New and changed files with a Markdown rendition queue for the build. Each document
+        A document queues for the build when Doc Tender publishes its Markdown copy (and
+        when a file or version arrives that already has one). Until the core runs AI
+        passes in the background, a queued document shows "waiting for Rebuild" and builds
+        when someone presses **Rebuild** beside it or **Rebuild from documents**. Pages come
+        from the copy's "## Page N" headings. Each document
         runs four narrow AI passes through the core's createAiCall: structure, assertions,
         reported speech and relevance. Each pass takes one document per session with the
         document byte-identical at the top of the prompt. Layer 1 text is the verbatim
         source; reported speech becomes two facts with a derivation between them.
-events: [file.created, file.version_created, file.trashed, doc_tender.category_updated]
+# doc_tender.published is when Doc Tender's Markdown copy of a file exists; the other
+# file events usually arrive before it. All need only files:read or doc_tender:read.
+events: [file.created, file.version_created, file.trashed, doc_tender.category_updated, doc_tender.published]
 data:
   extends:
     - name: built
