@@ -44,3 +44,12 @@ h2 { font-size: 1.1rem; margin: 1.25rem 0 0.5rem; }
 }
 .err { color: #8a1f1f; }
 .ok { color: var(--accent); }
+.notice { color: var(--accent); }
+.wiki-page { margin-top: 1.25rem; }
+pre.source {
+  white-space: pre-wrap;
+  font-family: inherit;
+  background: #fff;
+  border: 1px solid var(--line);
+  padding: 0.75rem;
+}

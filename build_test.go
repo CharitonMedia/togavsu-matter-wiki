@@ -110,3 +110,31 @@ func TestContextToken_frameAddress(t *testing.T) {
 func httptestRequest(method, target string) *http.Request {
 	return httptest.NewRequest(method, target, nil)
 }
+
+// The source page leaves out a page's own "## Page N" marker and the blank lines after
+// it, keeps a copy header above it, and leaves any other line alone.
+func TestDropPageMarker(t *testing.T) {
+	got := pageRanges(pagedCopy, structureOut{})
+	if len(got) != 2 {
+		t.Fatalf("pages: %+v", got)
+	}
+	first := dropPageMarker(pagedCopy[got[0].Start:got[0].End], 1)
+	if first != "---\nsource: avery-deposition.pdf\npages: 2\n---\n\nQ. Where were you?\nA. At Main and Oak.\n\n" {
+		t.Fatalf("page 1: %q", first)
+	}
+	if second := dropPageMarker(pagedCopy[got[1].Start:got[1].End], 2); second != "A. Riley Placeholder said the light was red.\n\n" {
+		t.Fatalf("page 2: %q", second)
+	}
+	for _, tc := range []struct {
+		text string
+		page int
+	}{
+		{"## Page 10\n\nText\n", 1},
+		{"No marker here.\n", 1},
+		{"## Page one\n", 1},
+	} {
+		if got := dropPageMarker(tc.text, tc.page); got != tc.text {
+			t.Fatalf("changed %q to %q", tc.text, got)
+		}
+	}
+}
