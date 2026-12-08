@@ -2,7 +2,10 @@ package acceptance
 
 import (
 	"fmt"
+	"html"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,6 +55,9 @@ func TestAttorneyOnlyFileFactsHiddenFromStaff(t *testing.T) {
 	}
 	if strings.Contains(staff.Body, "I was at the intersection") || strings.Contains(staff.Body, fileID) {
 		t.Fatalf("staff saw attorney-only facts: %s", staff.Body)
+	}
+	if !strings.Contains(staff.Body, `"pages":[]`) {
+		t.Fatalf("staff saw wiki pages filing attorney-only facts: %s", staff.Body)
 	}
 }
 
@@ -357,22 +363,63 @@ func TestRebuildAll_skipsMissingFileContinues(t *testing.T) {
 	}
 }
 
-// GET pages must not accept the context token from the URL query string.
-func TestContextToken_queryStringRejectedOnGET(t *testing.T) {
+// The core opens every module frame (the Wiki tab and each matter action) with the
+// viewer's context token only in the frame's address (?context=). Each must open as the
+// core frames it; a token in the address still answers only for its own viewer.
+func TestFrames_openAsTheCoreFramesThem(t *testing.T) {
 	k := installed(t)
 	w := k.world()
-	tok := k.ctx(coretest.Attorney, w.Matter)
-	if tok == "" {
-		t.Fatal("expected context token")
+	fileID, versionID := k.uploadFile(coretest.Attorney, w.Matter, "avery-deposition.txt", []byte(depositionMD))
+	k.SeedMarkdownRendition(k.Attorney, fileID, versionID, depositionMD)
+	if r := k.do(coretest.Attorney, http.MethodPost, "/api/matters/"+w.Matter+"/files/"+fileID+"/rebuild", w.Matter, nil); r.Code != http.StatusOK {
+		t.Fatalf("rebuild: %d %s", r.Code, r.Body)
 	}
-	onlyQuery := k.As(coretest.Attorney).Do("GET", at("/matter?matter_id="+w.Matter, tok), nil)
-	if onlyQuery.Code != http.StatusUnauthorized {
-		t.Fatalf("GET with only ?context= : %d %s want 401", onlyQuery.Code, onlyQuery.Body)
+	tab := k.Tab(coretest.Attorney, matterwiki.ID, "wiki", w.Matter)
+	if tab.Code != http.StatusOK || !strings.Contains(tab.Body, "I was at the intersection") {
+		t.Fatalf("wiki tab from the core frame: %d %s", tab.Code, tab.Body)
 	}
-	withHeader := k.doHeader(coretest.Attorney, http.MethodGet, "/matter?matter_id="+w.Matter, w.Matter, nil)
-	if withHeader.Code != http.StatusOK {
-		t.Fatalf("GET with header: %d %s", withHeader.Code, withHeader.Body)
+	for item, want := range map[string]string{
+		"rebuild-all": "/api/matters/" + w.Matter + "/rebuild",
+		"rebuild-one": "/files/" + fileID + "/rebuild",
+		"export":      "/api/matters/" + w.Matter + "/export",
+	} {
+		page := k.matterItem(coretest.Attorney, item, w.Matter)
+		if page.Code != http.StatusOK || !strings.Contains(page.Body, `action="`+matterwiki.Prefix) || !strings.Contains(page.Body, want) {
+			t.Fatalf("matter action %s: %d %s", item, page.Code, page.Body)
+		}
 	}
+	// Staff see the export action say it is for attorneys, with no Export button.
+	staffExport := k.matterItem(coretest.Staff, "export", w.Matter)
+	if staffExport.Code != http.StatusOK || strings.Contains(staffExport.Body, "/export\"") || !strings.Contains(staffExport.Body, "for attorneys") {
+		t.Fatalf("staff export action: %d %s", staffExport.Code, staffExport.Body)
+	}
+	if tab := k.Tab(coretest.Staff, matterwiki.ID, "wiki", w.Matter); strings.Contains(tab.Body, "/export\"") {
+		t.Fatalf("staff Wiki tab shows Export: %s", tab.Body)
+	}
+	// The filter form keeps the token so a filtered view opens too.
+	filtered := k.Attorney.Do("GET", at("/matter?matter_id="+w.Matter+"&declarant=Riley+Placeholder", k.ctx(coretest.Attorney, w.Matter)), nil)
+	if filtered.Code != http.StatusOK || !strings.Contains(filtered.Body, `name="context"`) || !strings.Contains(filtered.Body, "the light was red") || strings.Contains(filtered.Body, "I was at the intersection") {
+		t.Fatalf("filtered view: %d %s", filtered.Code, filtered.Body)
+	}
+	// An address with no token, or a forged one, opens nothing.
+	if r := k.Attorney.Do("GET", "/m/"+matterwiki.ID+"/matter?matter_id="+w.Matter, nil); r.Code != http.StatusUnauthorized {
+		t.Fatalf("no token: %d", r.Code)
+	}
+	if r := k.Attorney.Do("GET", at("/matter?matter_id="+w.Matter, "forged"), nil); r.Code != http.StatusUnauthorized {
+		t.Fatalf("forged token: %d", r.Code)
+	}
+}
+
+// matterItem opens a matter action the way the core frames it, as who.
+func (k *kit) matterItem(who, item, matter string) coretest.Resp {
+	k.t.Helper()
+	u := k.As(who)
+	page := u.Must(http.StatusOK, "GET", "/modules/"+matterwiki.ID+"/matter-items/"+item+"?matter_id="+url.QueryEscape(matter), nil)
+	m := regexp.MustCompile(`<iframe[^>]*\ssrc="([^"]+)"`).FindStringSubmatch(page.Body)
+	if len(m) != 2 || !strings.HasPrefix(html.UnescapeString(m[1]), "/m/"+matterwiki.ID+"/") {
+		k.t.Fatalf("no frame for %s: %s", item, page.Body)
+	}
+	return u.Do("GET", html.UnescapeString(m[1]), nil)
 }
 
 func (k *kit) addFileVersion(who, fileID, name string, data []byte) string {

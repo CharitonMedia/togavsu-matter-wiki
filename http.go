@@ -42,8 +42,9 @@ func (s *Server) guard(adminOnly bool, h func(http.ResponseWriter, *http.Request
 	}
 }
 
-// contextToken reads the viewer token from the header or POST form field the core
-// sends. Query-string tokens are refused so a token never lives in a URL.
+// contextToken reads the viewer token from the header, a POST form field, or the
+// ?context= query the core puts on every frame it opens (FramePath): a tab, matter
+// action or widget frame arrives with the token only in its address.
 func contextToken(r *http.Request) string {
 	if tok := r.Header.Get(ContextHeader); tok != "" {
 		return tok
@@ -54,7 +55,7 @@ func contextToken(r *http.Request) string {
 			return tok
 		}
 	}
-	return ""
+	return r.URL.Query().Get("context")
 }
 
 func hasRole(roles []string, want string) bool {

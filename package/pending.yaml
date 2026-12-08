@@ -8,4 +8,12 @@
 # shippable package keeps underscore slugs (wiki_structure, …) until a CORE change allows
 # dots (or SPEC is revised to underscores). See Contributor gaps / Proposed change in the PR.
 #
-pending: []
+# Background build: a new Markdown copy (doc_tender.published) queues the document, but
+# the core answers not_found to createAiCall on a matter for the module's service
+# principal (CORE-30's service operations don't include it). The document then waits,
+# queued and marked "waiting for Rebuild", until a person's Rebuild builds it under
+# their own context token.
+pending:
+  - runtime: ai.service_matter_calls
+    core: CORE-30
+    reason: Build a document's wiki in the background when Doc Tender publishes its Markdown copy, with no person present.

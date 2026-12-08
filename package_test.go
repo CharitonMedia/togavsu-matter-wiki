@@ -31,15 +31,18 @@ func TestManifestShape(t *testing.T) {
 		"id: matter-wiki\n", `version: "1.0.0"`, "author: Chariton Media", "license: Same as Togavsu",
 		"price: Free", "scope: ai:use", "scope: doc_tender:read", "wiki_structure", "wiki_assertions",
 		"wiki_reported_speech", "wiki_relevance", "file.created", "file.version_created", "file.trashed",
-		"doc_tender.category_updated", "views:discovery.exhibits:read", "views:discovery.privilege_log:read",
+		"doc_tender.category_updated", "doc_tender.published", "views:discovery.exhibits:read", "views:discovery.privilege_log:read",
 		"key: relevance_min_score", "key: export_filename_suffix", "scope: events:read",
 	} {
 		if !strings.Contains(m, want) {
 			t.Errorf("manifest lacks %q", want)
 		}
 	}
-	if strings.Contains(m, "scope: events:write") {
-		t.Error("manifest must not request events:write; SPEC required scopes omit it")
+	// SPEC §14.5 lists events:write in neither scope list but has the module write
+	// wiki.document_built, which the core refuses without it. It is asked for as an
+	// optional scope so the required list stays exactly SPEC's.
+	if !strings.Contains(m, "scope: events:write\n    required: false\n") {
+		t.Error("manifest must ask for events:write as optional only (SPEC required scopes omit it)")
 	}
 }
 
