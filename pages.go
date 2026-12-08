@@ -60,6 +60,7 @@ func (s *Server) matterPage(w http.ResponseWriter, r *http.Request, v viewer) {
 		return
 	}
 	hidden := postFields(r, v)
+	back := wikiFilter(r.URL.Query())
 	var b strings.Builder
 	b.WriteString(`<h1>Wiki</h1>`)
 	b.WriteString(`<p class="muted">Every fact shows its source and declarant. Filter by declarant, document or relevance.</p>`)
@@ -87,7 +88,7 @@ func (s *Server) matterPage(w http.ResponseWriter, r *http.Request, v viewer) {
 		if d.FileID == fileFilter {
 			sel = " selected"
 		}
-		b.WriteString(`<option value="` + html.EscapeString(d.FileID) + `"` + sel + `>` + html.EscapeString(d.Name) + `</option>`)
+		b.WriteString(`<option value="` + html.EscapeString(d.FileID) + `"` + sel + `>` + html.EscapeString(docLabel(d.Name, d.Exhibit)) + `</option>`)
 	}
 	b.WriteString(`</select></label>`)
 	b.WriteString(`<label>Min relevance <input name="min_score" value="` + strconv.Itoa(minScore) + `"></label>`)
@@ -95,7 +96,7 @@ func (s *Server) matterPage(w http.ResponseWriter, r *http.Request, v viewer) {
 
 	b.WriteString(`<h2>Build status</h2><ul class="status-list">`)
 	for _, d := range data.Documents {
-		b.WriteString(`<li><strong>` + html.EscapeString(d.Name) + `</strong>: ` + html.EscapeString(d.State))
+		b.WriteString(`<li><strong>` + html.EscapeString(docLabel(d.Name, d.Exhibit)) + `</strong>: ` + html.EscapeString(d.State))
 		if d.Error != "" {
 			b.WriteString(` <span class="muted">(` + html.EscapeString(d.Error) + `)</span>`)
 		}
@@ -118,7 +119,7 @@ func (s *Server) matterPage(w http.ResponseWriter, r *http.Request, v viewer) {
 		for _, id := range pg.FactIDs {
 			if f, ok := byID[id]; ok && !shown[id] {
 				shown[id] = true
-				s.writeFact(&b, matterID, v.Token, f)
+				s.writeFact(&b, matterID, v.Token, back, f)
 			}
 		}
 		b.WriteString(`</section>`)
@@ -132,7 +133,7 @@ func (s *Server) matterPage(w http.ResponseWriter, r *http.Request, v viewer) {
 	if len(rest) > zero {
 		b.WriteString(`<section class="wiki-page"><h2>Other facts</h2>`)
 		for _, f := range rest {
-			s.writeFact(&b, matterID, v.Token, f)
+			s.writeFact(&b, matterID, v.Token, back, f)
 		}
 		b.WriteString(`</section>`)
 	}
@@ -140,13 +141,18 @@ func (s *Server) matterPage(w http.ResponseWriter, r *http.Request, v viewer) {
 }
 
 // writeFact writes one fact with its declarant and its citation, which links to the
-// verbatim text of the page it came from (verification at the point of use).
-func (s *Server) writeFact(b *strings.Builder, matterID, tok string, f wikiFact) {
+// verbatim text of the page it came from (verification at the point of use). The link
+// carries the Wiki tab's filter so the source page's way back restores it.
+func (s *Server) writeFact(b *strings.Builder, matterID, tok string, back url.Values, f wikiFact) {
 	cls := "fact"
 	if f.Privileged {
 		cls += " privileged"
 	}
-	src := Prefix + "/source?" + url.Values{"matter_id": {matterID}, "file_id": {f.FileID}, "page": {strconv.Itoa(f.Page)}, "context": {tok}}.Encode()
+	q := url.Values{"matter_id": {matterID}, "file_id": {f.FileID}, "page": {strconv.Itoa(f.Page)}, "context": {tok}}
+	for key, vals := range back {
+		q[backPrefix+key] = vals
+	}
+	src := Prefix + "/source?" + q.Encode()
 	b.WriteString(`<div class="` + cls + `"><div class="text">` + html.EscapeString(f.Text) + `</div>`)
 	b.WriteString(`<div class="meta">` + html.EscapeString(f.Declarant) + ` · <a href="` + html.EscapeString(src) + `">` + html.EscapeString(citation(f)) + `</a>`)
 	if f.Relevance != nil {
@@ -155,13 +161,46 @@ func (s *Server) writeFact(b *strings.Builder, matterID, tok string, f wikiFact)
 	b.WriteString(`</div></div>`)
 }
 
-// citation is a fact's source: the exhibit number and page when discovery numbered the
-// document, otherwise the document and page.
-func citation(f wikiFact) string {
-	if f.Exhibit != "" {
-		return fmt.Sprintf("Ex. %s, p. %d", f.Exhibit, f.Page)
+// docLabel names a document the same way everywhere on the module's pages: the exhibit
+// number with the file name when discovery numbered the document, otherwise the file name.
+func docLabel(fileName, exhibit string) string {
+	if exhibit != "" {
+		return fmt.Sprintf("Ex. %s (%s)", exhibit, fileName)
 	}
-	return fmt.Sprintf("%s, p. %d", f.FileName, f.Page)
+	return fileName
+}
+
+// citation is a fact's source: the document's label and the page.
+func citation(f wikiFact) string {
+	return fmt.Sprintf("%s, p. %d", docLabel(f.FileName, f.Exhibit), f.Page)
+}
+
+// filterKeys are the Wiki tab's filter fields. backPrefix marks them on a source page's
+// address, where file_id already names the source document.
+var filterKeys = []string{"declarant", "file_id", "min_score"}
+
+const backPrefix = "from_"
+
+// wikiFilter keeps the Wiki tab filter fields that are set in q.
+func wikiFilter(q url.Values) url.Values {
+	out := url.Values{}
+	for _, key := range filterKeys {
+		if v := q.Get(key); v != "" {
+			out.Set(key, v)
+		}
+	}
+	return out
+}
+
+// backFilter reads the Wiki tab filter a source page's address carries.
+func backFilter(q url.Values) url.Values {
+	out := url.Values{}
+	for _, key := range filterKeys {
+		if v := q.Get(backPrefix + key); v != "" {
+			out.Set(key, v)
+		}
+	}
+	return out
 }
 
 // sourcePage is the verbatim layer 1 text of one page of a document, as the fact's
@@ -190,8 +229,36 @@ func (s *Server) loadSource(ctx context.Context, tok, matterID, fileID string, p
 WHERE l.file_id = $1 AND l.page = $2 AND d.matter_id = $3`, fileID, page, matterID).Scan(&out.Text); err != nil {
 		return sourcePage{}, err
 	}
+	// Doc Tender's "## Page N" line is the page's marker when the page splitting read the
+	// document's headings as pages; the heading above the text names the page instead.
+	// Layer 1 keeps the line, so the pages still join back into the document.
+	var doc string
+	if err := s.c.DB.QueryRowContext(ctx, `SELECT string_agg(text, '' ORDER BY page) FROM layer1_text WHERE file_id = $1`, fileID).Scan(&doc); err != nil {
+		return sourcePage{}, err
+	}
+	if len(pageHeadings(doc)) > zero {
+		out.Text = dropPageMarker(out.Text, page)
+	}
 	out.Exhibit = s.exhibitNumber(ctx, tok, fileID)
 	return out, nil
+}
+
+// dropPageMarker takes the "## Page N" line for page out of a page's text, with the blank
+// lines right after it. Text without that line comes back unchanged.
+func dropPageMarker(text string, page int) string {
+	for off := zero; off < len(text); {
+		line, next := text[off:], len(text)
+		if end := strings.IndexByte(text[off:], '\n'); end >= zero {
+			line, next = text[off:off+end], off+end+one
+		}
+		if rest, ok := strings.CutPrefix(strings.TrimRight(line, "\r"), "## Page "); ok {
+			if n, err := strconv.Atoi(rest); err == nil && n == page {
+				return text[:off] + strings.TrimLeft(text[next:], "\r\n")
+			}
+		}
+		off = next
+	}
+	return text
 }
 
 func (s *Server) sourceFor(w http.ResponseWriter, r *http.Request, v viewer, matterID, fileID, pageRaw string, asPage bool) {
@@ -220,7 +287,7 @@ func (s *Server) sourceFor(w http.ResponseWriter, r *http.Request, v viewer, mat
 	s.render(w, "Source", template.HTML(`<h1>`+html.EscapeString(cite)+`</h1>`+
 		`<p class="muted">The page exactly as Doc Tender's Markdown copy has it.</p>`+
 		`<pre class="source">`+html.EscapeString(src.Text)+`</pre>`+
-		`<p><a href="`+html.EscapeString(tabURL(matterID, v.Token, ""))+`">Back to the wiki</a></p>`))
+		`<p><a href="`+html.EscapeString(filteredTabURL(matterID, v.Token, backFilter(r.URL.Query())))+`">Back to the wiki</a></p>`))
 }
 
 func (s *Server) sourcePageHTML(w http.ResponseWriter, r *http.Request, v viewer) {
@@ -268,6 +335,15 @@ func tabURL(matterID, tok, notice string) string {
 	q := url.Values{"matter_id": {matterID}, "context": {tok}}
 	if notice != "" {
 		q.Set("notice", notice)
+	}
+	return Prefix + "/matter?" + q.Encode()
+}
+
+// filteredTabURL is the Wiki tab with a filter set, as a source page's way back opens it.
+func filteredTabURL(matterID, tok string, filter url.Values) string {
+	q := url.Values{"matter_id": {matterID}, "context": {tok}}
+	for key, vals := range filter {
+		q[key] = vals
 	}
 	return Prefix + "/matter?" + q.Encode()
 }
@@ -359,10 +435,11 @@ type wikiFact struct {
 }
 
 type wikiDoc struct {
-	FileID string `json:"file_id"`
-	Name   string `json:"name"`
-	State  string `json:"state"`
-	Error  string `json:"error,omitempty"`
+	FileID  string `json:"file_id"`
+	Name    string `json:"name"`
+	Exhibit string `json:"-"`
+	State   string `json:"state"`
+	Error   string `json:"error,omitempty"`
 }
 
 // wikiPage is one page of the wiki: a section the structure pass found, with the facts
@@ -382,6 +459,9 @@ type wikiData struct {
 
 func (s *Server) loadWiki(ctx context.Context, tok, matterID, declarant, fileID string, minScore int) (wikiData, error) {
 	out := wikiData{MatterID: matterID}
+	names := map[string]string{}
+	exhibits := map[string]string{}
+	readable := map[string]bool{}
 	rows, err := s.c.DB.QueryContext(ctx, `SELECT file_id, state, error FROM documents_built WHERE matter_id = $1 ORDER BY updated_at DESC`, matterID)
 	if err != nil {
 		return out, err
@@ -394,9 +474,13 @@ func (s *Server) loadWiki(ctx context.Context, tok, matterID, declarant, fileID 
 		}
 		if f, err := s.getFile(ctx, tok, d.FileID); err == nil {
 			d.Name = f.Name
+			d.Exhibit = s.exhibitNumber(ctx, tok, d.FileID)
+			names[d.FileID], exhibits[d.FileID], readable[d.FileID] = d.Name, d.Exhibit, true
 			out.Documents = append(out.Documents, d)
+		} else {
+			// Drop documents whose file the viewer cannot read (core decides).
+			readable[d.FileID] = false
 		}
-		// Drop documents whose file the viewer cannot read (core decides).
 	}
 	if err := rows.Err(); err != nil {
 		return out, err
@@ -423,9 +507,6 @@ WHERE f.matter_id = $1`
 		return out, err
 	}
 	defer frows.Close()
-	names := map[string]string{}
-	exhibits := map[string]string{}
-	readable := map[string]bool{}
 	for frows.Next() {
 		var f wikiFact
 		var score sqlNullInt

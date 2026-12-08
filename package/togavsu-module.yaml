@@ -81,7 +81,10 @@ help:
         **Where it is:** on a matter, the **Wiki** tab.
 
         - Facts sit under the wiki's pages. Each citation opens the page it came from,
-          exactly as Doc Tender's Markdown copy has it.
+          exactly as Doc Tender's Markdown copy has it, without the copy's "## Page N"
+          line; the page number is in the heading. **Back to the wiki** keeps your filter.
+        - A document is named by its exhibit number and file name when discovery has
+          numbered it, for example "Ex. P-2 (statement.txt)", and by its file name otherwise.
         - Filter by declarant, document or the relevance overlay.
         - See build status per document.
         - **Rebuild from documents** queues every file that has a Markdown copy; **Rebuild**
