@@ -56,7 +56,7 @@ func (s *Server) handleEvent(ctx context.Context, ev EventPayload) (bool, error)
 		if err := s.queueFile(ctx, tok, ev.RecordID, ev.MatterID); err != nil {
 			// Walled matters and files with no matter are not_found / refused for the
 			// service principal; acknowledge so the core does not retry forever.
-			if isStatus(err, http.StatusNotFound) || errors.Is(err, errNoMatter) {
+			if isStatus(err, http.StatusNotFound) || errors.Is(err, errNoMatter) || errors.Is(err, errOwnExport) {
 				if err := s.recordEvent(ctx, ev); err != nil {
 					return true, err
 				}

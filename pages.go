@@ -432,6 +432,9 @@ func (s *Server) rebuildAllAPI(w http.ResponseWriter, r *http.Request, v viewer)
 	}
 	for _, f := range files {
 		if err := s.queueFile(r.Context(), v.Token, f.ID, matterID); err != nil {
+			if errors.Is(err, errOwnExport) {
+				continue
+			}
 			if errors.Is(err, errMatterMismatch) || errors.Is(err, errNoMatter) || isStatus(err, http.StatusNotFound) {
 				_ = s.recordSkippedRun(r.Context(), matterID, f.ID, "rebuild_all", err)
 				continue
@@ -465,6 +468,10 @@ func (s *Server) rebuildOneAPI(w http.ResponseWriter, r *http.Request, v viewer)
 	var before string
 	_ = s.c.DB.QueryRowContext(r.Context(), `SELECT state FROM documents_built WHERE file_id = $1`, fileID).Scan(&before)
 	if err := s.queueFile(r.Context(), v.Token, fileID, matterID); err != nil {
+		if errors.Is(err, errOwnExport) {
+			s.refuse(w, r, v, matterID, http.StatusUnprocessableEntity, "validation_failed", "that file is a wiki export; the wiki is never built from its own export")
+			return
+		}
 		if errors.Is(err, errMatterMismatch) || errors.Is(err, errNoMatter) || isStatus(err, http.StatusNotFound) {
 			s.refuse(w, r, v, matterID, http.StatusNotFound, "not_found", "file not found for this matter")
 			return
@@ -522,6 +529,11 @@ func (s *Server) exportAPI(w http.ResponseWriter, r *http.Request, v viewer) {
 	fileID, err := s.publishMarkdown(r.Context(), v.Token, matterID, name, []byte(b.String()))
 	if err != nil {
 		s.refuse(w, r, v, matterID, http.StatusBadGateway, "unavailable", "The export could not be saved: "+err.Error())
+		return
+	}
+	if _, err := s.c.DB.ExecContext(r.Context(), `INSERT INTO exports (file_id, matter_id, created_by, created_at) VALUES ($1,$2,$3,$4)`,
+		fileID, matterID, v.UserID, s.now()); err != nil {
+		s.refuse(w, r, v, matterID, http.StatusInternalServerError, "internal", "The export was saved but could not be recorded as the wiki's own.")
 		return
 	}
 	s.answer(w, r, v, matterID, http.StatusCreated, "exported", map[string]any{"file_id": fileID, "name": name, "work_product": true, "attorney_only": true})

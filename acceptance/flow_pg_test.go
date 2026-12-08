@@ -234,3 +234,46 @@ func TestRuns_attorneyOnlyFileHiddenFromStaff(t *testing.T) {
 		t.Fatalf("staff saw an attorney-only file's runs: %d %s", staff.Code, staff.Body)
 	}
 }
+
+// Doc Tender makes a Markdown copy of the wiki's export like any file. The wiki must
+// never build from its own export, or every fact would come back as a fact of a new
+// document.
+func TestExport_neverBuiltFrom(t *testing.T) {
+	k := installed(t)
+	w := k.world()
+	fileID, versionID := k.uploadFile(coretest.Attorney, w.Matter, "avery-deposition.txt", []byte(depositionMD))
+	k.SeedMarkdownRendition(k.Attorney, fileID, versionID, depositionMD)
+	if r := k.do(coretest.Attorney, http.MethodPost, "/api/matters/"+w.Matter+"/files/"+fileID+"/rebuild", w.Matter, nil); r.Code != http.StatusOK {
+		t.Fatalf("rebuild: %d %s", r.Code, r.Body)
+	}
+	exp := k.do(coretest.Attorney, http.MethodPost, "/api/matters/"+w.Matter+"/export", w.Matter, nil)
+	if exp.Code != http.StatusCreated {
+		t.Fatalf("export: %d %s", exp.Code, exp.Body)
+	}
+	exportID, _ := exp.JSON["file_id"].(string)
+	_ = k.DeliverEvents()
+	k.srv.Wait()
+	k.RunDocTender()
+	_ = k.DeliverEvents()
+	k.srv.Wait()
+	if r := k.do(coretest.Attorney, http.MethodPost, "/api/matters/"+w.Matter+"/rebuild", w.Matter, nil); r.Code != http.StatusOK {
+		t.Fatalf("rebuild all: %d %s", r.Code, r.Body)
+	}
+	if r := k.do(coretest.Attorney, http.MethodPost, "/api/matters/"+w.Matter+"/files/"+exportID+"/rebuild", w.Matter, nil); r.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("rebuild of the export: %d %s", r.Code, r.Body)
+	}
+	db := k.ModuleDB(matterwiki.ID)
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM documents_built WHERE file_id = $1`, exportID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("the export was queued for the build")
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM facts WHERE file_id = $1`, exportID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("the wiki built %d facts from its own export", n)
+	}
+}

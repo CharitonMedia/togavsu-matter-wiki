@@ -56,6 +56,9 @@ type relevanceOut struct {
 // errMatterMismatch means the file belongs to a different matter than the caller named.
 var errMatterMismatch = fmt.Errorf("matter mismatch")
 
+// errOwnExport means the file is one of this module's wiki exports, never a source.
+var errOwnExport = fmt.Errorf("the file is a wiki export")
+
 // errNoMatter means the file is not on a matter (for example a library file).
 var errNoMatter = fmt.Errorf("file has no matter")
 
@@ -77,6 +80,13 @@ func (s *Server) queueFile(ctx context.Context, tok, fileID, matterID string) er
 	}
 	if matterID == "" || f.MatterID == "" {
 		return errNoMatter
+	}
+	var own int
+	if err := s.c.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM exports WHERE file_id = $1`, fileID).Scan(&own); err != nil {
+		return err
+	}
+	if own > zero {
+		return errOwnExport
 	}
 	if f.TrashedAt != nil && fmt.Sprint(f.TrashedAt) != "" && fmt.Sprint(f.TrashedAt) != "<nil>" {
 		return s.markTrashed(ctx, fileID)
