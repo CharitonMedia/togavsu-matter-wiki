@@ -1,6 +1,7 @@
 package acceptance
 
 import (
+	"encoding/json"
 	"html"
 	"io"
 	"net/http"
@@ -108,6 +109,34 @@ SELECT 1 FROM layer1_text l WHERE l.file_id = f.file_id AND l.page = f.page))`, 
 	}
 	if n := k.Count(`SELECT COUNT(*) FROM core.events WHERE action = 'wiki.document_built' AND matter_id = $1`, w.Matter); n != 1 {
 		t.Fatalf("want one wiki.document_built event, got %d; log=%s", n, k.logs.String())
+	}
+	// The wiki's pages file every fact.
+	api := k.do(coretest.Attorney, http.MethodGet, "/api/matters/"+w.Matter+"/wiki", w.Matter, nil)
+	var data struct {
+		Pages []struct {
+			Title   string   `json:"title"`
+			FactIDs []string `json:"fact_ids"`
+		} `json:"pages"`
+		Facts []struct {
+			ID string `json:"id"`
+		} `json:"facts"`
+	}
+	if err := json.Unmarshal([]byte(api.Body), &data); err != nil {
+		t.Fatal(err)
+	}
+	onPage := map[string]bool{}
+	for _, p := range data.Pages {
+		for _, id := range p.FactIDs {
+			onPage[id] = true
+		}
+	}
+	if len(data.Facts) == 0 || len(data.Pages) == 0 {
+		t.Fatalf("wiki has no facts or pages: %s", api.Body)
+	}
+	for _, f := range data.Facts {
+		if !onPage[f.ID] {
+			t.Fatalf("fact %s is on no wiki page: %s", f.ID, api.Body)
+		}
 	}
 	// The Wiki tab, opened the way the core frames it, shows the facts.
 	page := k.Tab(coretest.Attorney, matterwiki.ID, "wiki", w.Matter)

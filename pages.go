@@ -250,9 +250,18 @@ type wikiDoc struct {
 	Error  string `json:"error,omitempty"`
 }
 
+// wikiPage is one page of the wiki: a section the structure pass found, with the facts
+// filed under it in order. Only facts the viewer can read are listed.
+type wikiPage struct {
+	Slug    string   `json:"slug"`
+	Title   string   `json:"title"`
+	FactIDs []string `json:"fact_ids"`
+}
+
 type wikiData struct {
 	MatterID  string     `json:"matter_id"`
 	Documents []wikiDoc  `json:"documents"`
+	Pages     []wikiPage `json:"pages"`
 	Facts     []wikiFact `json:"facts"`
 }
 
@@ -336,7 +345,42 @@ WHERE f.matter_id = $1`
 		f.Exhibit = exhibits[f.FileID]
 		out.Facts = append(out.Facts, f)
 	}
-	return out, frows.Err()
+	if err := frows.Err(); err != nil {
+		return out, err
+	}
+	frows.Close()
+	return out, s.loadPages(ctx, &out)
+}
+
+// loadPages files the listed facts under their wiki pages. A page with none of the
+// listed facts (all walled off, filtered out or rebuilt away) is left out.
+func (s *Server) loadPages(ctx context.Context, out *wikiData) error {
+	listed := map[string]bool{}
+	for _, f := range out.Facts {
+		listed[f.ID] = true
+	}
+	out.Pages = []wikiPage{}
+	rows, err := s.c.DB.QueryContext(ctx, `SELECT p.slug, p.title, pf.fact_id FROM pages p JOIN page_facts pf ON pf.page_id = p.id
+WHERE p.matter_id = $1 ORDER BY p.title, p.slug, pf.position`, out.MatterID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var slug, title, factID string
+		if err := rows.Scan(&slug, &title, &factID); err != nil {
+			return err
+		}
+		if !listed[factID] {
+			continue
+		}
+		if n := len(out.Pages); n == zero || out.Pages[n-one].Slug != slug {
+			out.Pages = append(out.Pages, wikiPage{Slug: slug, Title: title})
+		}
+		last := &out.Pages[len(out.Pages)-one]
+		last.FactIDs = append(last.FactIDs, factID)
+	}
+	return rows.Err()
 }
 
 type sqlNullInt struct {

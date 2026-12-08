@@ -56,6 +56,9 @@ func TestAttorneyOnlyFileFactsHiddenFromStaff(t *testing.T) {
 	if strings.Contains(staff.Body, "I was at the intersection") || strings.Contains(staff.Body, fileID) {
 		t.Fatalf("staff saw attorney-only facts: %s", staff.Body)
 	}
+	if !strings.Contains(staff.Body, `"pages":[]`) {
+		t.Fatalf("staff saw wiki pages filing attorney-only facts: %s", staff.Body)
+	}
 }
 
 func (k *kit) uploadAttorneyOnlyFile(who, matter, name string, data []byte) (fileID, versionID string) {
