@@ -6,6 +6,7 @@ import (
 	"html/template"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 )
 
@@ -115,10 +116,17 @@ func (s *Server) render(w http.ResponseWriter, title string, body template.HTML)
 	_ = t.Execute(w, map[string]any{"Title": title, "Body": body})
 }
 
+// pathParams are the {name} parts of a route's path.
+var pathParams = regexp.MustCompile(`\{([a-z_]+)\}`)
+
+// openapi describes the agent endpoints. The core turns every operation into an agent
+// tool named after its operationId.
 func (s *Server) openapi(w http.ResponseWriter, _ *http.Request) {
+	problem := map[string]any{"description": "A problem", "content": map[string]any{"application/json": map[string]any{
+		"schema": map[string]any{"$ref": "#/components/schemas/Problem"}}}}
 	paths := map[string]any{}
 	for _, rt := range s.routes() {
-		if !strings.HasPrefix(rt.Path, "/api/") {
+		if !strings.HasPrefix(rt.Path, "/api/") || docRoute(rt.Path) {
 			continue
 		}
 		p, ok := paths[rt.Path].(map[string]any)
@@ -126,17 +134,44 @@ func (s *Server) openapi(w http.ResponseWriter, _ *http.Request) {
 			p = map[string]any{}
 			paths[rt.Path] = p
 		}
-		p[strings.ToLower(rt.Method)] = map[string]any{
-			"summary": rt.Summary,
+		params := []any{}
+		for _, m := range pathParams.FindAllStringSubmatch(rt.Path, -1) {
+			params = append(params, map[string]any{"name": m[one], "in": "path", "required": true, "schema": map[string]any{"type": "string"}})
+		}
+		for _, q := range rt.Query {
+			params = append(params, map[string]any{"name": q.Name, "in": "query", "required": false, "description": q.About,
+				"schema": map[string]any{"type": "string"}})
+		}
+		ok200 := "200"
+		if rt.Created {
+			ok200 = "201"
+		}
+		op := map[string]any{
+			"operationId": rt.OperationID,
+			"summary":     rt.Summary,
 			"responses": map[string]any{
-				"200": map[string]any{"description": "ok"},
+				ok200: map[string]any{"description": "OK", "content": map[string]any{"application/json": map[string]any{
+					"schema": map[string]any{"type": "object"}}}},
+				"default": problem,
 			},
 		}
+		if len(params) > 0 {
+			op["parameters"] = params
+		}
+		p[strings.ToLower(rt.Method)] = op
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"openapi": "3.0.3",
-		"info":    map[string]any{"title": "Matter wiki", "version": Version},
-		"paths":   paths,
+		"info": map[string]any{"title": "Matter wiki", "version": Version,
+			"description": "Agent API of the matter-wiki Togavsu module, served by the core under /m/matter-wiki/api/. Every call carries the viewer's X-Togavsu-Context-Token, and the module acts only as that viewer can."},
+		"servers":  []map[string]string{{"url": Prefix}},
+		"security": []map[string]any{{"contextToken": []string{}}},
+		"paths":    paths,
+		"components": map[string]any{
+			"securitySchemes": map[string]any{"contextToken": map[string]any{"type": "apiKey", "in": "header", "name": ContextHeader}},
+			"schemas": map[string]any{"Problem": map[string]any{"type": "object", "properties": map[string]any{
+				"code": map[string]any{"type": "string"}, "message": map[string]any{"type": "string"}}}},
+		},
 	})
 }
 

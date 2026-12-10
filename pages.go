@@ -780,3 +780,41 @@ func (s *Server) runsAPI(w http.ResponseWriter, r *http.Request, v viewer) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
+
+// filesAPI is the Rebuild document screen's list as JSON: the matter's documents as the
+// core lists them for the viewer, each with its build state ("" when it has never built).
+func (s *Server) filesAPI(w http.ResponseWriter, r *http.Request, v viewer) {
+	matterID := r.PathValue("matter_id")
+	if !s.requireMatter(w, r, v, matterID) {
+		return
+	}
+	files, err := s.listMatterFiles(r.Context(), v.Token, matterID)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"code": "unavailable", "message": "could not list the matter's documents"})
+		return
+	}
+	states := map[string]string{}
+	rows, err := s.c.DB.QueryContext(r.Context(), `SELECT file_id, state FROM documents_built WHERE matter_id = $1`, matterID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"code": "internal", "message": "could not read build states"})
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, state string
+		if err := rows.Scan(&id, &state); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"code": "internal", "message": "could not read build states"})
+			return
+		}
+		states[id] = state
+	}
+	if err := rows.Err(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"code": "internal", "message": "could not read build states"})
+		return
+	}
+	items := []map[string]any{}
+	for _, f := range files {
+		items = append(items, map[string]any{"file_id": f.ID, "name": f.Name, "attorney_only": f.AttorneyOnly, "state": states[f.ID]})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
