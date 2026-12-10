@@ -93,7 +93,18 @@ help:
           privileged facts flagged.
 
         Every action is also a JSON endpoint under `/m/matter-wiki/api/`, described at
-        `/m/matter-wiki/api/openapi.json`, for agents with a context token.
+        `/m/matter-wiki/api/openapi.json`, for agents with a context token:
+
+        - `GET matters/{matter_id}/wiki` lists the wiki's pages, facts, and each
+          document's build status. Filter with `declarant`, `file_id`, or `min_score`.
+        - `GET matters/{matter_id}/files` lists the matter's documents, each with its
+          build state, so an agent can pick one to rebuild.
+        - `POST matters/{matter_id}/rebuild` rebuilds every document.
+        - `POST matters/{matter_id}/files/{file_id}/rebuild` rebuilds one document.
+        - `POST matters/{matter_id}/export` saves the export (attorneys only).
+        - `GET matters/{matter_id}/files/{file_id}/pages/{page}` returns a fact's source
+          page, word for word.
+        - `GET matters/{matter_id}/runs` lists the build run history.
     - id: build
       title: How the build runs
       keywords: [pass, structure, assertions, reported speech, relevance]

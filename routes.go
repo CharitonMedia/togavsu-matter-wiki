@@ -5,9 +5,16 @@ import (
 )
 
 type route struct {
-	Method  string
-	Path    string
-	Summary string
+	Method string
+	Path   string
+	// OperationID names the endpoint in openapi.json; the core names the agent tool after
+	// it. Every /api/ route but the document itself has one.
+	OperationID string
+	Summary     string
+	// Query lists the query parameters an /api/ route reads.
+	Query []queryParam
+	// Created is the success status when it is not 200 OK.
+	Created bool
 	Admin   bool
 	Page    bool
 	h       func(http.ResponseWriter, *http.Request, viewer)
@@ -22,12 +29,17 @@ func (s *Server) routes() []route {
 		{Method: "GET", Path: "/matter/export", Summary: "Export wiki action", Page: true, h: s.exportPage},
 		{Method: "GET", Path: "/source", Summary: "A fact's source page, verbatim", Page: true, h: s.sourcePageHTML},
 
-		{Method: "GET", Path: "/api/matters/{matter_id}/wiki", Summary: "List wiki pages, facts and document build status", h: s.wikiAPI},
-		{Method: "POST", Path: "/api/matters/{matter_id}/rebuild", Summary: "Queue and rebuild every document with a Markdown rendition", h: s.rebuildAllAPI},
-		{Method: "POST", Path: "/api/matters/{matter_id}/files/{file_id}/rebuild", Summary: "Rebuild one document; leave others untouched", h: s.rebuildOneAPI},
-		{Method: "POST", Path: "/api/matters/{matter_id}/export", Summary: "Export attorney-only work-product Markdown with privileged facts flagged", h: s.exportAPI},
-		{Method: "GET", Path: "/api/matters/{matter_id}/files/{file_id}/pages/{page}", Summary: "The verbatim layer 1 text of one page of a document, a fact's source", h: s.sourceAPI},
-		{Method: "GET", Path: "/api/matters/{matter_id}/runs", Summary: "Build run history for the matter", h: s.runsAPI},
+		{Method: "GET", Path: "/api/matters/{matter_id}/wiki", OperationID: "getWiki", Summary: "List wiki pages, facts and document build status", Query: []queryParam{
+			{"declarant", "Only facts from this declarant"},
+			{"file_id", "Only facts from this document"},
+			{"min_score", "Only facts whose relevance score is at least this number; when left out, every fact is listed"},
+		}, h: s.wikiAPI},
+		{Method: "GET", Path: "/api/matters/{matter_id}/files", OperationID: "listFiles", Summary: "List the matter's documents that can be rebuilt one at a time, with each one's build state", h: s.filesAPI},
+		{Method: "POST", Path: "/api/matters/{matter_id}/rebuild", OperationID: "rebuildAll", Summary: "Queue and rebuild every document with a Markdown rendition", h: s.rebuildAllAPI},
+		{Method: "POST", Path: "/api/matters/{matter_id}/files/{file_id}/rebuild", OperationID: "rebuildFile", Summary: "Rebuild one document; leave others untouched", h: s.rebuildOneAPI},
+		{Method: "POST", Path: "/api/matters/{matter_id}/export", OperationID: "exportWiki", Summary: "Export attorney-only work-product Markdown with privileged facts flagged (attorneys only)", Created: true, h: s.exportAPI},
+		{Method: "GET", Path: "/api/matters/{matter_id}/files/{file_id}/pages/{page}", OperationID: "getSourcePage", Summary: "The verbatim layer 1 text of one page of a document, a fact's source", h: s.sourceAPI},
+		{Method: "GET", Path: "/api/matters/{matter_id}/runs", OperationID: "listRuns", Summary: "Build run history for the matter", h: s.runsAPI},
 	}
 	for i := range rs {
 		rs[i].handler = s.guard(rs[i].Admin, rs[i].h)
@@ -38,3 +50,8 @@ func (s *Server) routes() []route {
 	)
 	return rs
 }
+
+type queryParam struct{ Name, About string }
+
+// docRoutes serve openapi.json itself; they are not operations in it.
+func docRoute(path string) bool { return path == "/api/openapi.json" || path == "/api/{$}" }
