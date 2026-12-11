@@ -132,15 +132,19 @@ help:
         - The module acts only as that viewer can, so walls, roles and attorney-only rules
           come from the core and an endpoint answers what that viewer could read on screen.
         - `GET matters/{matter_id}/wiki` takes `declarant`, `file_id` and `min_score` filters.
+          Without `min_score` it starts at zero, while the Wiki tab uses the firm's
+          relevance_min_score setting, so pass `min_score` to match the tab.
         - `GET matters/{matter_id}/files` lists the matter's documents the core shows the
           viewer, each with its build state. Wiki exports and files with no Markdown copy
-          are listed too, but they aren't built.
+          are listed too.
         - `GET matters/{matter_id}/runs` lists the latest build runs, up to 256.
         - `POST matters/{matter_id}/rebuild` queues every document with a Markdown copy of
-          its current version and builds the queue before it answers, so it can take as
-          long as the build.
+          its current version and builds the queued documents before it answers, so it can
+          take as long as the build. A document that was already building rebuilds after.
         - `POST matters/{matter_id}/files/{file_id}/rebuild` rebuilds one document. An export
           answers 422, and a document already building answers `status: "already building"`.
+          A document with no Markdown copy and nothing queued answers 200 without a build,
+          so check the runs list to confirm a build.
         - `POST matters/{matter_id}/export` is for attorneys only and answers 201 with
           `file_id`, `name`, `work_product` and `attorney_only`.
         - A refused or failed call answers with a Problem: a `code` and a `message`.
