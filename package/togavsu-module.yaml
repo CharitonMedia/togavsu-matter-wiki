@@ -92,19 +92,9 @@ help:
         - **Export** writes an attorney-only work-product Markdown file on the matter, with
           privileged facts flagged.
 
-        Every action is also a JSON endpoint under `/m/matter-wiki/api/`, described at
-        `/m/matter-wiki/api/openapi.json`, for agents with a context token:
-
-        - `GET matters/{matter_id}/wiki` lists the wiki's pages, facts, and each
-          document's build status. Filter with `declarant`, `file_id`, or `min_score`.
-        - `GET matters/{matter_id}/files` lists the matter's documents, each with its
-          build state, so an agent can pick one to rebuild.
-        - `POST matters/{matter_id}/rebuild` rebuilds every document.
-        - `POST matters/{matter_id}/files/{file_id}/rebuild` rebuilds one document.
-        - `POST matters/{matter_id}/export` saves the export (attorneys only).
-        - `GET matters/{matter_id}/files/{file_id}/pages/{page}` returns a fact's source
-          page, word for word.
-        - `GET matters/{matter_id}/runs` lists the build run history.
+        Every action is also a JSON endpoint for agents, with a context token the core
+        issues. See the **Agent endpoints** page for the list of endpoints, the token
+        and the rules a bot must follow.
     - id: build
       title: How the build runs
       keywords: [pass, structure, assertions, reported speech, relevance]
@@ -119,6 +109,39 @@ help:
         reported speech and relevance. Each pass takes one document per session with the
         document byte-identical at the top of the prompt. Layer 1 text is the verbatim
         source; reported speech becomes two facts with a derivation between them.
+    - id: agents
+      title: Agent endpoints
+      keywords: [api, agent, openapi]
+      covers: []
+      body: |
+        Every screen action is a JSON endpoint under `/m/matter-wiki/api/` with a context
+        token from `POST /api/v1/modules/matter-wiki/context-tokens`. The OpenAPI document
+        is at `/m/matter-wiki/api/openapi.json`.
+
+        Reads: GET matters/{matter_id}/wiki, matters/{matter_id}/files,
+        matters/{matter_id}/files/{file_id}/pages/{page} and matters/{matter_id}/runs.
+        Actions: POST matters/{matter_id}/rebuild, matters/{matter_id}/files/{file_id}/rebuild
+        and matters/{matter_id}/export.
+
+        To call them, post `{}` to `POST /api/v1/modules/matter-wiki/context-tokens` with a
+        signed-in user's bearer token (scope `modules:read`), then send the returned `token`
+        in the `X-Togavsu-Context-Token` header.
+
+        - Every call carries the viewer's token in the `X-Togavsu-Context-Token` header;
+          the OpenAPI document is served without one, and every other call refuses it with 401.
+        - The module acts only as that viewer can, so walls, roles and attorney-only rules
+          come from the core and an endpoint answers what that viewer could read on screen.
+        - `GET matters/{matter_id}/wiki` takes `declarant`, `file_id` and `min_score`. Leave
+          `min_score` out to list every fact; set it to list only facts at or above that score.
+        - `GET matters/{matter_id}/files` lists the matter's documents the core shows the
+          viewer, each with its build state, so a bot can pick one to rebuild.
+        - `GET matters/{matter_id}/runs` lists the build run history for the matter.
+        - `POST matters/{matter_id}/rebuild` queues only documents that have a Markdown copy.
+        - `POST matters/{matter_id}/files/{file_id}/rebuild` rebuilds one document and
+          leaves the others untouched.
+        - `POST matters/{matter_id}/export` is for attorneys only and answers 201 with the
+          new file.
+        - A refused or failed call answers with a Problem: a `code` and a `message`.
 # doc_tender.published is when Doc Tender's Markdown copy of a file exists; the other
 # file events usually arrive before it. All need only files:read or doc_tender:read.
 events: [file.created, file.version_created, file.trashed, doc_tender.category_updated, doc_tender.published]
