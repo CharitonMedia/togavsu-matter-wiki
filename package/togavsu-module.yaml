@@ -114,9 +114,8 @@ help:
       keywords: [api, agent, openapi]
       covers: []
       body: |
-        Every screen action is a JSON endpoint under `/m/matter-wiki/api/` with a context
-        token from `POST /api/v1/modules/matter-wiki/context-tokens`. The OpenAPI document
-        is at `/m/matter-wiki/api/openapi.json`.
+        The operations below are JSON endpoints under `/m/matter-wiki/api/`, described at
+        `/m/matter-wiki/api/openapi.json`.
 
         Reads: GET matters/{matter_id}/wiki, matters/{matter_id}/files,
         matters/{matter_id}/files/{file_id}/pages/{page} and matters/{matter_id}/runs.
@@ -127,20 +126,23 @@ help:
         signed-in user's bearer token (scope `modules:read`), then send the returned `token`
         in the `X-Togavsu-Context-Token` header.
 
-        - Every call carries the viewer's token in the `X-Togavsu-Context-Token` header;
-          the OpenAPI document is served without one, and every other call refuses it with 401.
+        - These steps are for a bot that signs in with a bearer token. The listed operations
+          answer 401 when the context token is missing or not valid; the OpenAPI document
+          and the `/m/matter-wiki/api/` index need none.
         - The module acts only as that viewer can, so walls, roles and attorney-only rules
           come from the core and an endpoint answers what that viewer could read on screen.
-        - `GET matters/{matter_id}/wiki` takes `declarant`, `file_id` and `min_score`. Leave
-          `min_score` out to list every fact; set it to list only facts at or above that score.
+        - `GET matters/{matter_id}/wiki` takes `declarant`, `file_id` and `min_score` filters.
         - `GET matters/{matter_id}/files` lists the matter's documents the core shows the
-          viewer, each with its build state, so a bot can pick one to rebuild.
-        - `GET matters/{matter_id}/runs` lists the build run history for the matter.
-        - `POST matters/{matter_id}/rebuild` queues only documents that have a Markdown copy.
-        - `POST matters/{matter_id}/files/{file_id}/rebuild` rebuilds one document and
-          leaves the others untouched.
-        - `POST matters/{matter_id}/export` is for attorneys only and answers 201 with the
-          new file.
+          viewer, each with its build state. Wiki exports and files with no Markdown copy
+          are listed too, but they aren't built.
+        - `GET matters/{matter_id}/runs` lists the latest build runs, up to 256.
+        - `POST matters/{matter_id}/rebuild` queues every document with a Markdown copy of
+          its current version and builds the queue before it answers, so it can take as
+          long as the build.
+        - `POST matters/{matter_id}/files/{file_id}/rebuild` rebuilds one document. An export
+          answers 422, and a document already building answers `status: "already building"`.
+        - `POST matters/{matter_id}/export` is for attorneys only and answers 201 with
+          `file_id`, `name`, `work_product` and `attorney_only`.
         - A refused or failed call answers with a Problem: a `code` and a `message`.
 # doc_tender.published is when Doc Tender's Markdown copy of a file exists; the other
 # file events usually arrive before it. All need only files:read or doc_tender:read.
