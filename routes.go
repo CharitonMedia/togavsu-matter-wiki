@@ -13,12 +13,16 @@ type route struct {
 	Summary     string
 	// Query lists the query parameters an /api/ route reads.
 	Query []queryParam
+	// Body lists the fields of the JSON body an /api/ route reads, all optional.
+	Body []bodyField
 	// Created is the success status when it is not 200 OK.
 	Created bool
-	Admin   bool
-	Page    bool
-	h       func(http.ResponseWriter, *http.Request, viewer)
-	handler http.HandlerFunc
+	// Idempotent lists the Idempotency-Key header the route passes on to the core.
+	Idempotent bool
+	Admin      bool
+	Page       bool
+	h          func(http.ResponseWriter, *http.Request, viewer)
+	handler    http.HandlerFunc
 }
 
 func (s *Server) routes() []route {
@@ -41,8 +45,13 @@ func (s *Server) routes() []route {
 		{Method: "GET", Path: "/api/matters/{matter_id}/files/{file_id}/pages/{page}", OperationID: "getSourcePage", Summary: "The verbatim layer 1 text of one page of a document, a fact's source", h: s.sourceAPI},
 		{Method: "GET", Path: "/api/matters/{matter_id}/runs", OperationID: "listRuns", Summary: "Build run history for the matter", h: s.runsAPI},
 	}
+	layouts := len(rs)
+	rs = append(rs, s.layoutRoutes()...)
 	for i := range rs {
 		rs[i].handler = s.guard(rs[i].Admin, rs[i].h)
+		if i >= layouts {
+			rs[i].handler = s.layoutReady(rs[i].handler)
+		}
 	}
 	rs = append(rs,
 		route{Method: "GET", Path: "/api/openapi.json", Summary: "This document", handler: s.openapi},
@@ -52,6 +61,9 @@ func (s *Server) routes() []route {
 }
 
 type queryParam struct{ Name, About string }
+
+// bodyField is one field of a route's JSON body; Type is its JSON schema type.
+type bodyField struct{ Name, Type, About string }
 
 // docRoutes serve openapi.json itself; they are not operations in it.
 func docRoute(path string) bool { return path == "/api/openapi.json" || path == "/api/{$}" }
