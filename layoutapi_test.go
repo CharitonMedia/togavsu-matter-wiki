@@ -32,7 +32,7 @@ type apiCore struct {
 	seen   []apiCall
 }
 
-type apiCall struct{ Method, Path, Auth, Context, Body string }
+type apiCall struct{ Method, Path, Auth, Context, Key, Body string }
 
 func (c *apiCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/api/v1/modules/"+ID+"/context-tokens/verify" {
@@ -42,7 +42,7 @@ func (c *apiCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	raw, _ := io.ReadAll(r.Body)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.seen = append(c.seen, apiCall{r.Method, r.URL.Path, r.Header.Get("Authorization"), r.Header.Get(ContextHeader), string(raw)})
+	c.seen = append(c.seen, apiCall{r.Method, r.URL.Path, r.Header.Get("Authorization"), r.Header.Get(ContextHeader), r.Header.Get(idempotencyHeader), string(raw)})
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(c.status)
 	_, _ = io.WriteString(w, c.body)
@@ -102,7 +102,8 @@ func TestLayoutAPIForwardsEachCall(t *testing.T) {
 		}
 		got, _ := core.last()
 		if got.Method != tc.method || got.Path != tc.corePath || got.Auth != "Bearer "+modTok || got.Context != ctxTok || !sameJSON(got.Body, tc.coreBody) {
-			t.Errorf("%s %s reached the core as %+v", tc.method, tc.path, got)
+			t.Errorf("%s %s reached the core as %s %s (module token %t, context %t) body %s", tc.method, tc.path, got.Method, got.Path,
+				got.Auth == "Bearer "+modTok, got.Context == ctxTok, got.Body)
 		}
 	}
 }
@@ -137,6 +138,10 @@ func TestLayoutAPIMapsCoreErrors(t *testing.T) {
 		{http.StatusForbidden, "forbidden", http.StatusForbidden, "forbidden"},
 		{http.StatusNotFound, "not_found", http.StatusNotFound, "not_found"},
 		{http.StatusConflict, "layout_limit", http.StatusConflict, "layout_limit"},
+		{http.StatusConflict, "conflict", http.StatusConflict, "conflict"},
+		{http.StatusConflict, "idempotency_conflict", http.StatusConflict, "idempotency_conflict"},
+		{http.StatusForbidden, "scope_denied", http.StatusForbidden, "scope_denied"},
+		{http.StatusUnauthorized, "unauthenticated", http.StatusUnauthorized, "unauthorized"},
 		{http.StatusInternalServerError, "", http.StatusBadGateway, "unavailable"},
 	} {
 		core.mu.Lock()
@@ -200,7 +205,7 @@ func TestLayoutAPINotAvailableWithoutCore(t *testing.T) {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		if w.Code != http.StatusBadGateway || !strings.Contains(w.Body.String(), `"unavailable"`) {
-			t.Errorf("%+v: %d %s", c, w.Code, w.Body.String())
+			t.Errorf("core set %t, token set %t: %d %s", c.Core != "", c.Token != "", w.Code, w.Body.String())
 		}
 	}
 }

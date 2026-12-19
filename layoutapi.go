@@ -20,16 +20,53 @@ import (
 func (s *Server) layoutRoutes() []route {
 	return []route{
 		{Method: "GET", Path: "/api/layouts/{page}", OperationID: "getLayout", Summary: "Read the viewer's arrangement of a screen: its panels in order, saved setups and Reset choices", h: s.layoutGetAPI},
-		{Method: "POST", Path: "/api/layouts/{page}/panels/{panel}/{op}", OperationID: "changeLayoutPanel", Summary: "Move, hide or show one panel of a screen (op is hide, show, up, down, side or main; body {\"past\": panel id} names the shown panel to move past)", Body: []bodyField{{"past", "string", "The shown panel to move past; left out, the next shown panel of the column"}}, h: s.layoutPanelAPI},
-		{Method: "POST", Path: "/api/layouts/{page}/setups", OperationID: "saveLayoutSetup", Summary: "Save the viewer's arrangement of a screen as a named setup (body {\"name\", \"default\"})", Body: []bodyField{{"name", "string", "The setup's name"}, {"default", "boolean", "Make it the viewer's default for the screen"}}, h: s.layoutSaveAPI},
-		{Method: "POST", Path: "/api/layouts/{page}/setups/{setup_id}/apply", OperationID: "applyLayoutSetup", Summary: "Open one of the viewer's saved setups of a screen", h: s.layoutSetupAPI("apply")},
-		{Method: "POST", Path: "/api/layouts/{page}/setups/{setup_id}/default", OperationID: "defaultLayoutSetup", Summary: "Make a saved setup the viewer's default for a screen and open it", h: s.layoutSetupAPI("default")},
-		{Method: "POST", Path: "/api/layouts/{page}/setups/{setup_id}/rename", OperationID: "renameLayoutSetup", Summary: "Rename one of the viewer's saved setups of a screen (body {\"name\"})", Body: []bodyField{{"name", "string", "The new name"}}, h: s.layoutSetupAPI("rename")},
-		{Method: "POST", Path: "/api/layouts/{page}/setups/{setup_id}/overwrite", OperationID: "overwriteLayoutSetup", Summary: "Replace a saved setup with the viewer's arrangement of a screen", h: s.layoutSetupAPI("overwrite")},
-		{Method: "DELETE", Path: "/api/layouts/{page}/setups/{setup_id}", OperationID: "deleteLayoutSetup", Summary: "Delete one of the viewer's saved setups of a screen", h: s.layoutSetupAPI("delete")},
-		{Method: "POST", Path: "/api/layouts/{page}/reset", OperationID: "resetLayout", Summary: "Reset a screen to a setup (body {\"setup_id\"}), or with no setup to the viewer's default, else the standard layout", Body: []bodyField{{"setup_id", "string", "The Reset choice to open; left out, the viewer's default, else the standard layout"}}, h: s.layoutResetAPI},
-		{Method: "POST", Path: "/api/layouts/{page}/role-layout", OperationID: "setRoleLayout", Summary: "Make the viewer's arrangement of a screen the starting layout for a role (body {\"role\"}; admins only, the core decides)", Body: []bodyField{{"role", "string", "The role that starts from this layout, such as staff"}}, h: s.layoutRoleAPI},
+		{Method: "POST", Path: "/api/layouts/{page}/panels/{panel}/{op}", Idempotent: true, OperationID: "changeLayoutPanel", Summary: "Move, hide or show one panel of a screen (op is hide, show, up, down, side or main; body {\"past\": panel id} names the shown panel to move past)", Body: []bodyField{{"past", "string", "The shown panel to move past; left out, the next shown panel of the column"}}, h: s.layoutPanelAPI},
+		{Method: "POST", Path: "/api/layouts/{page}/setups", Idempotent: true, OperationID: "saveLayoutSetup", Summary: "Save the viewer's arrangement of a screen as a named setup (body {\"name\", \"default\"})", Body: []bodyField{{"name", "string", "The setup's name"}, {"default", "boolean", "Make it the viewer's default for the screen"}}, h: s.layoutSaveAPI},
+		{Method: "POST", Path: "/api/layouts/{page}/setups/{setup_id}/apply", Idempotent: true, OperationID: "applyLayoutSetup", Summary: "Open one of the viewer's saved setups of a screen", h: s.layoutSetupAPI("apply")},
+		{Method: "POST", Path: "/api/layouts/{page}/setups/{setup_id}/default", Idempotent: true, OperationID: "defaultLayoutSetup", Summary: "Make a saved setup the viewer's default for a screen and open it", h: s.layoutSetupAPI("default")},
+		{Method: "POST", Path: "/api/layouts/{page}/setups/{setup_id}/rename", Idempotent: true, OperationID: "renameLayoutSetup", Summary: "Rename one of the viewer's saved setups of a screen (body {\"name\"})", Body: []bodyField{{"name", "string", "The new name"}}, h: s.layoutSetupAPI("rename")},
+		{Method: "POST", Path: "/api/layouts/{page}/setups/{setup_id}/overwrite", Idempotent: true, OperationID: "overwriteLayoutSetup", Summary: "Replace a saved setup with the viewer's arrangement of a screen", h: s.layoutSetupAPI("overwrite")},
+		{Method: "DELETE", Path: "/api/layouts/{page}/setups/{setup_id}", Idempotent: true, OperationID: "deleteLayoutSetup", Summary: "Delete one of the viewer's saved setups of a screen", h: s.layoutSetupAPI("delete")},
+		{Method: "POST", Path: "/api/layouts/{page}/reset", Idempotent: true, OperationID: "resetLayout", Summary: "Reset a screen to a setup (body {\"setup_id\"}), or with no setup to the viewer's default, else the standard layout", Body: []bodyField{{"setup_id", "string", "The Reset choice to open; left out, the viewer's default, else the standard layout"}}, h: s.layoutResetAPI},
+		{Method: "POST", Path: "/api/layouts/{page}/role-layout", Idempotent: true, OperationID: "setRoleLayout", Summary: "Make the viewer's arrangement of a screen the starting layout for a role (body {\"role\"}; admins only, the core decides)", Body: []bodyField{{"role", "string", "The role that starts from this layout, such as staff"}}, h: s.layoutRoleAPI},
 	}
+}
+
+// layoutClientFor is the layout client for one agent call: it passes the caller's
+// Idempotency-Key on to the core, so a retried call is not made twice.
+func (s *Server) layoutClientFor(r *http.Request) modulekit.LayoutClient {
+	lc := s.layoutClient()
+	key := r.Header.Get(idempotencyHeader)
+	if key == "" {
+		return lc
+	}
+	base := lc.HTTP
+	if base == nil {
+		base = http.DefaultClient
+	}
+	c := *base
+	c.Transport = keyTransport{next: c.Transport, key: key}
+	lc.HTTP = &c
+	return lc
+}
+
+// idempotencyHeader is the header that makes a write safe to retry.
+const idempotencyHeader = "Idempotency-Key"
+
+// keyTransport adds one Idempotency-Key to the requests it sends.
+type keyTransport struct {
+	next http.RoundTripper
+	key  string
+}
+
+func (t keyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	next := t.next
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	r = r.Clone(r.Context())
+	r.Header.Set(idempotencyHeader, t.key)
+	return next.RoundTrip(r)
 }
 
 // layoutPanelOps are the panel changes a call may name.
@@ -94,12 +131,18 @@ func layoutProblem(err error) (int, string, string) {
 		return http.StatusBadRequest, "invalid_input", "the core refused the layout change as not valid"
 	case "unauthenticated", "unauthorized":
 		return http.StatusUnauthorized, "unauthorized", "the context token is not valid"
-	case "forbidden", "scope_denied":
+	case "forbidden":
 		return http.StatusForbidden, "forbidden", "the core does not let this viewer make that layout change"
+	case "scope_denied":
+		return http.StatusForbidden, "scope_denied", "the module lacks the layout permission this call needs"
 	case "not_found":
 		return http.StatusNotFound, "not_found", "that screen, panel or setup was not found"
 	case "layout_limit":
 		return http.StatusConflict, "layout_limit", "this screen already has as many saved setups as a person may keep"
+	case "conflict":
+		return http.StatusConflict, "conflict", "the viewer already has a saved setup of this screen with that name"
+	case "idempotency_conflict":
+		return http.StatusConflict, "idempotency_conflict", "that Idempotency-Key was already used for a different layout call"
 	default:
 		return http.StatusBadGateway, "unavailable", "could not reach the core's screen layouts"
 	}
@@ -110,7 +153,7 @@ func (s *Server) layoutGetAPI(w http.ResponseWriter, r *http.Request, v viewer) 
 	if !ok {
 		return
 	}
-	a, err := s.layoutClient().Arrangement(r.Context(), v.Token, page)
+	a, err := s.layoutClientFor(r).Arrangement(r.Context(), v.Token, page)
 	layoutAnswer(w, a, err)
 }
 
@@ -130,7 +173,7 @@ func (s *Server) layoutPanelAPI(w http.ResponseWriter, r *http.Request, v viewer
 	if !layoutBody(w, r, &body) {
 		return
 	}
-	a, err := s.layoutClient().PanelOp(r.Context(), v.Token, page, r.PathValue("panel"), op, body.Past)
+	a, err := s.layoutClientFor(r).PanelOp(r.Context(), v.Token, page, r.PathValue("panel"), op, body.Past)
 	layoutAnswer(w, a, err)
 }
 
@@ -146,7 +189,7 @@ func (s *Server) layoutSaveAPI(w http.ResponseWriter, r *http.Request, v viewer)
 	if !layoutBody(w, r, &body) {
 		return
 	}
-	a, err := s.layoutClient().SaveSetup(r.Context(), v.Token, page, strings.TrimSpace(body.Name), body.Default)
+	a, err := s.layoutClientFor(r).SaveSetup(r.Context(), v.Token, page, strings.TrimSpace(body.Name), body.Default)
 	layoutAnswer(w, a, err)
 }
 
@@ -158,7 +201,7 @@ func (s *Server) layoutSetupAPI(action string) func(http.ResponseWriter, *http.R
 		if !ok {
 			return
 		}
-		lc, setup := s.layoutClient(), modulekit.ID(r.PathValue("setup_id"))
+		lc, setup := s.layoutClientFor(r), modulekit.ID(r.PathValue("setup_id"))
 		var a modulekit.LayoutArrangement
 		var err error
 		switch action {
@@ -194,7 +237,7 @@ func (s *Server) layoutResetAPI(w http.ResponseWriter, r *http.Request, v viewer
 	if !layoutBody(w, r, &body) {
 		return
 	}
-	a, err := s.layoutClient().Reset(r.Context(), v.Token, page, modulekit.ID(body.SetupID))
+	a, err := s.layoutClientFor(r).Reset(r.Context(), v.Token, page, modulekit.ID(body.SetupID))
 	layoutAnswer(w, a, err)
 }
 
@@ -209,6 +252,6 @@ func (s *Server) layoutRoleAPI(w http.ResponseWriter, r *http.Request, v viewer)
 	if !layoutBody(w, r, &body) {
 		return
 	}
-	a, err := s.layoutClient().SetRoleLayout(r.Context(), v.Token, page, body.Role)
+	a, err := s.layoutClientFor(r).SetRoleLayout(r.Context(), v.Token, page, body.Role)
 	layoutAnswer(w, a, err)
 }

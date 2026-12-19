@@ -3,6 +3,7 @@ package matterwiki
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"html/template"
 	"io"
 	"net/http"
@@ -32,6 +33,12 @@ func (s *Server) guard(adminOnly bool, h func(http.ResponseWriter, *http.Request
 		}
 		v, err := s.resolveViewer(r.Context(), tok)
 		if err != nil {
+			if !tokenRefused(err) {
+				// The core could not be reached or failed while checking the token:
+				// the caller's token may be fine, so this is an outage, not a sign-in.
+				writeJSON(w, http.StatusBadGateway, map[string]string{"code": "unavailable", "message": "could not reach the core to check the context token"})
+				return
+			}
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"code": "unauthorized", "message": "the context token is not valid"})
 			return
 		}
@@ -57,6 +64,14 @@ func contextToken(r *http.Request) string {
 		}
 	}
 	return r.URL.Query().Get("context")
+}
+
+// tokenRefused says whether a context-token check failed because the core refused the
+// token (a 4xx answer), as opposed to a core that could not be reached or failed (a
+// transport error or a 5xx answer).
+func tokenRefused(err error) bool {
+	var ce *coreError
+	return errors.As(err, &ce) && ce.Status >= http.StatusBadRequest && ce.Status < http.StatusInternalServerError
 }
 
 func hasRole(roles []string, want string) bool {
@@ -151,6 +166,10 @@ func (s *Server) openapi(w http.ResponseWriter, _ *http.Request) {
 		for _, q := range rt.Query {
 			params = append(params, map[string]any{"name": q.Name, "in": "query", "required": false, "description": q.About,
 				"schema": map[string]any{"type": "string"}})
+		}
+		if rt.Idempotent {
+			params = append(params, map[string]any{"name": idempotencyHeader, "in": "header", "required": false,
+				"description": "Makes the call safe to retry: the core makes a call with the same key once", "schema": map[string]any{"type": "string"}})
 		}
 		ok200 := "200"
 		if rt.Created {

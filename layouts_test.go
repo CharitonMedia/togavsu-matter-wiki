@@ -108,7 +108,7 @@ func declaredIDs(page string) []string {
 // drawn draws page with a stub body per panel, the way each screen calls draw.
 func drawn(s *Server, r *http.Request, page string) string {
 	var b strings.Builder
-	s.layout(r, page).draw(&b, func(panel string) string { return "<p>" + panel + "</p>" })
+	s.layout(r, viewer{Token: contextToken(r)}, page).draw(&b, func(panel string) string { return "<p>" + panel + "</p>" })
 	return b.String()
 }
 
@@ -131,7 +131,7 @@ func TestScreensDrawDeclaredOrder(t *testing.T) {
 		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path+"?matter_id=m-1&context="+ctx, nil))
 		body := w.Body.String()
 		if w.Code != http.StatusOK || !slices.Equal(panels(body), declaredIDs(page)) || !strings.Contains(body, `href="/ui/static/app.css"`) || !strings.Contains(body, `action="/m/matter-wiki/layout/reset"`) {
-			t.Fatalf("%s: %d %v\n%s", path, w.Code, panels(body), body)
+			t.Fatalf("%s: %d %v (stylesheet linked %t)", path, w.Code, panels(body), strings.Contains(body, `href="/ui/static/app.css"`))
 		}
 	}
 }
@@ -157,10 +157,10 @@ func TestLayoutFormRoundTrip(t *testing.T) {
 	back := "/m/matter-wiki/matter?context=" + ctx
 	w := post(url.Values{"context": {ctx}, "page": {"wiki"}, "back": {back}, "panel": {"pages"}, "op": {"up"}, "past": {"status"}, "edit": {"1"}})
 	if loc := w.Header().Get("Location"); w.Code != http.StatusSeeOther || !strings.HasPrefix(loc, "/m/matter-wiki/matter?") || !strings.Contains(loc, "edit=1") {
-		t.Fatalf("panel post: %d %s", w.Code, loc)
+		t.Fatalf("panel post: %d, back to the screen in Customize %t", w.Code, strings.HasPrefix(loc, "/m/matter-wiki/matter?") && strings.Contains(loc, "edit=1"))
 	}
 	if last := c.calls[len(c.calls)-1]; last != "POST /api/v1/modules/matter-wiki/layout-pages/wiki/panels/pages/up Bearer "+modTok+" "+ctx {
-		t.Fatalf("core call: %s", last)
+		t.Fatalf("core call: %s (module token sent %t, context sent %t)", strings.Fields(last)[one], strings.Contains(last, modTok), strings.HasSuffix(last, ctx))
 	}
 	if got := screen(); !slices.Equal(got, []string{"actions", "filters", "pages", "status"}) {
 		t.Fatalf("after move: %v", got)

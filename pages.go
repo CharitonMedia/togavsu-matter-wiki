@@ -67,7 +67,7 @@ func (s *Server) matterPage(w http.ResponseWriter, r *http.Request, v viewer) {
 	if notice := r.URL.Query().Get("notice"); notices[notice] != "" {
 		b.WriteString(`<p class="notice">` + html.EscapeString(notices[notice]) + `</p>`)
 	}
-	s.layout(r, "wiki").draw(&b, func(panel string) string {
+	s.layout(r, v, "wiki").draw(&b, func(panel string) string {
 		var p strings.Builder
 		switch panel {
 		case "actions":
@@ -301,7 +301,7 @@ func (s *Server) sourceFor(w http.ResponseWriter, r *http.Request, v viewer, mat
 	cite := citation(wikiFact{FileName: src.FileName, Exhibit: src.Exhibit, Page: src.Page})
 	var b strings.Builder
 	b.WriteString(`<h1>` + html.EscapeString(cite) + `</h1>`)
-	s.layout(r, "source").draw(&b, func(panel string) string {
+	s.layout(r, v, "source").draw(&b, func(panel string) string {
 		if panel == "back" {
 			return `<p><a href="` + html.EscapeString(filteredTabURL(matterID, v.Token, backFilter(r.URL.Query()))) + `">Back to the wiki</a></p>`
 		}
@@ -398,7 +398,7 @@ func (s *Server) rebuildAllPage(w http.ResponseWriter, r *http.Request, v viewer
 	}
 	var b strings.Builder
 	b.WriteString(`<h1>Rebuild from documents</h1>`)
-	s.layout(r, "rebuild").draw(&b, func(panel string) string {
+	s.layout(r, v, "rebuild").draw(&b, func(panel string) string {
 		if panel == "about" {
 			return `<p class="muted">Builds the wiki again from the newest Markdown copy of every document on the matter. Each document runs four AI passes.</p>`
 		}
@@ -420,7 +420,7 @@ func (s *Server) rebuildOnePage(w http.ResponseWriter, r *http.Request, v viewer
 	}
 	var b strings.Builder
 	b.WriteString(`<h1>Rebuild document</h1>`)
-	s.layout(r, "rebuild-one").draw(&b, func(panel string) string {
+	s.layout(r, v, "rebuild-one").draw(&b, func(panel string) string {
 		if panel == "about" {
 			return `<p class="muted">Rebuilding one document replaces only that document's facts and keeps the run history.</p>`
 		}
@@ -447,7 +447,7 @@ func (s *Server) exportPage(w http.ResponseWriter, r *http.Request, v viewer) {
 	}
 	var b strings.Builder
 	b.WriteString(`<h1>Export wiki</h1>`)
-	s.layout(r, "export").draw(&b, func(panel string) string {
+	s.layout(r, v, "export").draw(&b, func(panel string) string {
 		if panel == "about" {
 			return `<p class="muted">Saves the wiki as a Markdown file on the matter, attorney-only and marked work product, with privileged facts flagged.</p>`
 		}

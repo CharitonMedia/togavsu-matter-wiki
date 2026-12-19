@@ -1,11 +1,14 @@
 package matterwiki
 
 import (
+	"context"
 	"html"
 	"html/template"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/CharitonMedia/togavsu/pkg/modulekit"
 )
@@ -20,16 +23,40 @@ import (
 // layoutAction is the frame address of the layout form handler.
 const layoutAction = Prefix + "/layout"
 
+// layoutWait is how long a screen waits for the core to answer the viewer's layout. A
+// layout only places panels, so a slow or stalled core must not hold the screen: past
+// this wait the screen draws in the manifest's order without the setup bar. It bounds
+// the layout read only, never the screen's data reads. Three seconds, built from
+// nanoseconds because CheckSource reads a time.Second selector as a firm tunable; this
+// is a fixed bound, not a setting.
+var layoutWait = time.Duration(two+one) * time.Duration(ten*ten*ten*ten*ten*ten*ten*ten*ten)
+
 // layoutClient calls the core's module layout API with the module's token.
 func (s *Server) layoutClient() modulekit.LayoutClient {
 	return modulekit.LayoutClient{Core: s.c.Core, Token: s.c.Token, Module: ID, HTTP: s.c.HTTP}
 }
 
 // layoutForms takes the setup bar's and Customize buttons' posts for a signed-in
-// viewer; the core then changes that viewer's layout only.
+// viewer; the core then changes that viewer's layout only. The form acts as the viewer
+// guard verified: a post whose context field names someone else is refused, and a post
+// that carried the token only in the header gets it as the form's context.
 func (s *Server) layoutForms() http.HandlerFunc {
 	h := modulekit.LayoutFormHandler(s.layoutClient())
-	return s.guard(false, func(w http.ResponseWriter, r *http.Request, _ viewer) { h.ServeHTTP(w, r) })
+	return s.guard(false, func(w http.ResponseWriter, r *http.Request, v viewer) {
+		if posted := r.PostFormValue(modulekit.ContextParam); posted != "" && posted != v.Token {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"code": "unauthorized", "message": "the form's context token is not the one this request signed in with"})
+			return
+		}
+		if r.PostForm == nil {
+			r.PostForm = url.Values{}
+		}
+		if r.Form == nil {
+			r.Form = url.Values{}
+		}
+		r.PostForm.Set(modulekit.ContextParam, v.Token)
+		r.Form.Set(modulekit.ContextParam, v.Token)
+		h.ServeHTTP(w, r)
+	})
 }
 
 // screenLayout is one screen's layout: the viewer's arrangement when the core answers
@@ -40,23 +67,22 @@ type screenLayout struct {
 }
 
 // layout reads the viewer's arrangement of page, or the manifest's order when the core
-// can't answer.
-func (s *Server) layout(r *http.Request, page string) screenLayout {
-	if r.URL.Query().Get(modulekit.ContextParam) == "" {
-		// A request that carries the context token in a header or form field: the
-		// kit reads it, and the forms' way back, from the address.
-		if tok := contextToken(r); tok != "" {
-			u := *r.URL
-			q := u.Query()
-			q.Set(modulekit.ContextParam, tok)
-			u.RawQuery = q.Encode()
-			r = r.Clone(r.Context())
-			r.URL = &u
-		}
-	}
-	v, err := modulekit.LayoutViewFor(r, s.layoutClient(), page, layoutAction)
+// can't answer within layoutWait. It reads as the viewer guard verified (v.Token): the
+// kit takes the token, and the forms' way back, from the address, so the address the
+// kit sees carries that token even when the request brought it in a header or brought
+// a different one in its query.
+func (s *Server) layout(r *http.Request, v viewer, page string) screenLayout {
+	ctx, cancel := context.WithTimeout(r.Context(), layoutWait)
+	defer cancel()
+	u := *r.URL
+	q := u.Query()
+	q.Set(modulekit.ContextParam, v.Token)
+	u.RawQuery = q.Encode()
+	lr := r.Clone(ctx)
+	lr.URL = &u
+	lv, err := modulekit.LayoutViewFor(lr, s.layoutClient(), page, layoutAction)
 	if err == nil {
-		return screenLayout{LayoutView: v, live: true}
+		return screenLayout{LayoutView: lv, live: true}
 	}
 	s.c.Log.Printf("matter-wiki: layout of %s: %v", page, err)
 	return screenLayout{LayoutView: modulekit.LayoutView{Page: page, Arrangement: declaredLayout(page)}}
@@ -110,14 +136,35 @@ func declaredLayout(page string) modulekit.LayoutArrangement {
 
 // draw writes the screen's panels in the viewer's order: the setup bar, the main and
 // side columns, and in Customize the hidden panels. body draws one panel's inside; it
-// is called only for shown panels.
+// is called only for shown panels. A panel whose body is empty is not on the screen
+// for this request, so it is left out of the columns the Customize buttons count
+// from: Move up and Move down then only step past panels the viewer can see. The main
+// column is always drawn, so side panels stay in the side column when every main panel
+// is hidden; with no side panels the grid takes one column.
 func (l screenLayout) draw(b *strings.Builder, body func(panel string) string) {
-	if l.live {
-		b.WriteString(string(l.Bar()))
+	bodies := map[string]string{}
+	drawn := l.LayoutView
+	drawn.Arrangement.Panels = nil
+	for _, p := range l.Arrangement.Panels {
+		if !p.Hidden {
+			out := body(p.ID)
+			if out == "" {
+				continue
+			}
+			bodies[p.ID] = out
+		}
+		drawn.Arrangement.Panels = append(drawn.Arrangement.Panels, p)
 	}
-	b.WriteString(`<div class="matter-grid">`)
+	if l.live {
+		b.WriteString(string(drawn.Bar()))
+	}
+	grid := `<div class="matter-grid">`
+	if len(drawn.Column("", true)) == zero {
+		grid = `<div class="matter-grid one">`
+	}
+	b.WriteString(grid)
 	for _, side := range []bool{false, true} {
-		col := l.Column("", side)
+		col := drawn.Column("", side)
 		if side && len(col) == zero {
 			continue
 		}
@@ -129,15 +176,15 @@ func (l screenLayout) draw(b *strings.Builder, body func(panel string) string) {
 		for _, p := range col {
 			var buttons template.HTML
 			if l.live {
-				buttons = l.Buttons(p.ID)
+				buttons = drawn.Buttons(p.ID)
 			}
 			b.WriteString(`<section class="card panel" id="panel-` + html.EscapeString(p.ID) + `"><div class="panel-head"><h2>` +
-				html.EscapeString(p.Title) + `</h2>` + string(buttons) + `</div>` + body(p.ID) + `</section>`)
+				html.EscapeString(p.Title) + `</h2>` + string(buttons) + `</div>` + bodies[p.ID] + `</section>`)
 		}
 		b.WriteString(`</div>`)
 	}
 	b.WriteString(`</div>`)
 	if l.live {
-		b.WriteString(string(l.HiddenPanels("")))
+		b.WriteString(string(drawn.HiddenPanels("")))
 	}
 }

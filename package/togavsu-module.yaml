@@ -179,8 +179,12 @@ help:
         in the `X-Togavsu-Context-Token` header.
 
         - These steps are for a bot that signs in with a bearer token. The listed operations
-          answer 401 when the context token is missing or not valid; the OpenAPI document
-          and the `/m/matter-wiki/api/` index need none.
+          answer 401 when the context token is missing or not valid, and 502 when the core
+          can't be reached to check it; the OpenAPI document and the `/m/matter-wiki/api/`
+          index need none.
+        - The layout changes take an `Idempotency-Key` header, which goes on to the core, so a
+          retried call is made once. Saving or renaming a setup to a name the person already
+          uses answers 409 `conflict`.
         - The module acts only as that viewer can, so walls, roles and attorney-only rules
           come from the core and an endpoint answers what that viewer could read on screen.
         - `GET matters/{matter_id}/wiki` takes `declarant`, `file_id` and `min_score` filters.

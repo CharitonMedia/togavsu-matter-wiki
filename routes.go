@@ -17,10 +17,12 @@ type route struct {
 	Body []bodyField
 	// Created is the success status when it is not 200 OK.
 	Created bool
-	Admin   bool
-	Page    bool
-	h       func(http.ResponseWriter, *http.Request, viewer)
-	handler http.HandlerFunc
+	// Idempotent lists the Idempotency-Key header the route passes on to the core.
+	Idempotent bool
+	Admin      bool
+	Page       bool
+	h          func(http.ResponseWriter, *http.Request, viewer)
+	handler    http.HandlerFunc
 }
 
 func (s *Server) routes() []route {
