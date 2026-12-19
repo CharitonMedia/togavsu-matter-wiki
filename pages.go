@@ -64,51 +64,64 @@ func (s *Server) matterPage(w http.ResponseWriter, r *http.Request, v viewer) {
 	var b strings.Builder
 	b.WriteString(`<h1>Wiki</h1>`)
 	b.WriteString(`<p class="muted">Every fact shows its source and declarant. Filter by declarant, document or relevance.</p>`)
-	b.WriteString(`<div class="actions">`)
-	b.WriteString(`<form method="post" action="` + Prefix + `/api/matters/` + url.PathEscape(matterID) + `/rebuild">`)
-	b.WriteString(hidden)
-	b.WriteString(`<button type="submit">Rebuild from documents</button></form>`)
-	if hasRole(v.Roles, "attorney") {
-		b.WriteString(`<form method="post" action="` + Prefix + `/api/matters/` + url.PathEscape(matterID) + `/export">`)
-		b.WriteString(hidden)
-		b.WriteString(`<button type="submit">Export</button></form>`)
-	}
-	b.WriteString(`</div>`)
 	if notice := r.URL.Query().Get("notice"); notices[notice] != "" {
 		b.WriteString(`<p class="notice">` + html.EscapeString(notices[notice]) + `</p>`)
 	}
-	// The core opens this frame with the context token in its address; the filter form
-	// carries it on so a filtered view still opens.
-	b.WriteString(`<form class="filters" method="get"><input type="hidden" name="matter_id" value="` + html.EscapeString(matterID) + `">`)
-	b.WriteString(`<input type="hidden" name="context" value="` + html.EscapeString(v.Token) + `">`)
-	b.WriteString(`<label>Declarant <input name="declarant" value="` + html.EscapeString(decl) + `"></label>`)
-	b.WriteString(`<label>Document <select name="file_id"><option value="">All documents</option>`)
-	for _, d := range data.Documents {
-		sel := ""
-		if d.FileID == fileFilter {
-			sel = " selected"
+	s.layout(r, "wiki").draw(&b, func(panel string) string {
+		var p strings.Builder
+		switch panel {
+		case "actions":
+			p.WriteString(`<div class="actions">`)
+			p.WriteString(`<form method="post" action="` + Prefix + `/api/matters/` + url.PathEscape(matterID) + `/rebuild">`)
+			p.WriteString(hidden)
+			p.WriteString(`<button type="submit">Rebuild from documents</button></form>`)
+			if hasRole(v.Roles, "attorney") {
+				p.WriteString(`<form method="post" action="` + Prefix + `/api/matters/` + url.PathEscape(matterID) + `/export">`)
+				p.WriteString(hidden)
+				p.WriteString(`<button type="submit">Export</button></form>`)
+			}
+			p.WriteString(`</div>`)
+		case "filters":
+			// The core opens this frame with the context token in its address; the filter
+			// form carries it on so a filtered view still opens.
+			p.WriteString(`<form class="filters" method="get"><input type="hidden" name="matter_id" value="` + html.EscapeString(matterID) + `">`)
+			p.WriteString(`<input type="hidden" name="context" value="` + html.EscapeString(v.Token) + `">`)
+			p.WriteString(`<label>Declarant <input name="declarant" value="` + html.EscapeString(decl) + `"></label>`)
+			p.WriteString(`<label>Document <select name="file_id"><option value="">All documents</option>`)
+			for _, d := range data.Documents {
+				sel := ""
+				if d.FileID == fileFilter {
+					sel = " selected"
+				}
+				p.WriteString(`<option value="` + html.EscapeString(d.FileID) + `"` + sel + `>` + html.EscapeString(docLabel(d.Name, d.Exhibit)) + `</option>`)
+			}
+			p.WriteString(`</select></label>`)
+			p.WriteString(`<label>Min relevance <input name="min_score" value="` + strconv.Itoa(minScore) + `"></label>`)
+			p.WriteString(`<button type="submit">Filter</button></form>`)
+		case "status":
+			p.WriteString(`<ul class="status-list">`)
+			for _, d := range data.Documents {
+				p.WriteString(`<li><strong>` + html.EscapeString(docLabel(d.Name, d.Exhibit)) + `</strong>: ` + html.EscapeString(d.State))
+				if d.Error != "" {
+					p.WriteString(` <span class="muted">(` + html.EscapeString(d.Error) + `)</span>`)
+				}
+				p.WriteString(` <form style="display:inline" method="post" action="` + Prefix + `/api/matters/` + url.PathEscape(matterID) + `/files/` + url.PathEscape(d.FileID) + `/rebuild">`)
+				p.WriteString(hidden)
+				p.WriteString(`<button type="submit">Rebuild</button></form>`)
+				p.WriteString(`</li>`)
+			}
+			p.WriteString(`</ul>`)
+		case "pages":
+			s.writePages(&p, matterID, v.Token, back, data)
 		}
-		b.WriteString(`<option value="` + html.EscapeString(d.FileID) + `"` + sel + `>` + html.EscapeString(docLabel(d.Name, d.Exhibit)) + `</option>`)
-	}
-	b.WriteString(`</select></label>`)
-	b.WriteString(`<label>Min relevance <input name="min_score" value="` + strconv.Itoa(minScore) + `"></label>`)
-	b.WriteString(`<button type="submit">Filter</button></form>`)
+		return p.String()
+	})
+	s.renderScreen(w, "Wiki", template.HTML(b.String()))
+}
 
-	b.WriteString(`<h2>Build status</h2><ul class="status-list">`)
-	for _, d := range data.Documents {
-		b.WriteString(`<li><strong>` + html.EscapeString(docLabel(d.Name, d.Exhibit)) + `</strong>: ` + html.EscapeString(d.State))
-		if d.Error != "" {
-			b.WriteString(` <span class="muted">(` + html.EscapeString(d.Error) + `)</span>`)
-		}
-		b.WriteString(` <form style="display:inline" method="post" action="` + Prefix + `/api/matters/` + url.PathEscape(matterID) + `/files/` + url.PathEscape(d.FileID) + `/rebuild">`)
-		b.WriteString(hidden)
-		b.WriteString(`<button type="submit">Rebuild</button></form>`)
-		b.WriteString(`</li>`)
-	}
-	b.WriteString(`</ul>`)
-
-	// The wiki's pages, each with its facts in order; a fact on no page (built before
-	// pages were filed) is listed under Other facts.
+// writePages writes the wiki's pages, each with its facts in order; a fact on no page
+// (built before pages were filed) is listed under Other facts.
+func (s *Server) writePages(b *strings.Builder, matterID, tok string, back url.Values, data wikiData) {
 	byID := map[string]wikiFact{}
 	for _, f := range data.Facts {
 		byID[f.ID] = f
@@ -119,7 +132,7 @@ func (s *Server) matterPage(w http.ResponseWriter, r *http.Request, v viewer) {
 		for _, id := range pg.FactIDs {
 			if f, ok := byID[id]; ok && !shown[id] {
 				shown[id] = true
-				s.writeFact(&b, matterID, v.Token, back, f)
+				s.writeFact(b, matterID, tok, back, f)
 			}
 		}
 		b.WriteString(`</section>`)
@@ -133,11 +146,13 @@ func (s *Server) matterPage(w http.ResponseWriter, r *http.Request, v viewer) {
 	if len(rest) > zero {
 		b.WriteString(`<section class="wiki-page"><h2>Other facts</h2>`)
 		for _, f := range rest {
-			s.writeFact(&b, matterID, v.Token, back, f)
+			s.writeFact(b, matterID, tok, back, f)
 		}
 		b.WriteString(`</section>`)
 	}
-	s.render(w, "Wiki", template.HTML(b.String()))
+	if len(data.Pages) == zero && len(rest) == zero {
+		b.WriteString(`<p class="muted">No facts yet.</p>`)
+	}
 }
 
 // writeFact writes one fact with its declarant and its citation, which links to the
@@ -284,10 +299,16 @@ func (s *Server) sourceFor(w http.ResponseWriter, r *http.Request, v viewer, mat
 		return
 	}
 	cite := citation(wikiFact{FileName: src.FileName, Exhibit: src.Exhibit, Page: src.Page})
-	s.render(w, "Source", template.HTML(`<h1>`+html.EscapeString(cite)+`</h1>`+
-		`<p class="muted">The page exactly as Doc Tender's Markdown copy has it.</p>`+
-		`<pre class="source">`+html.EscapeString(src.Text)+`</pre>`+
-		`<p><a href="`+html.EscapeString(filteredTabURL(matterID, v.Token, backFilter(r.URL.Query())))+`">Back to the wiki</a></p>`))
+	var b strings.Builder
+	b.WriteString(`<h1>` + html.EscapeString(cite) + `</h1>`)
+	s.layout(r, "source").draw(&b, func(panel string) string {
+		if panel == "back" {
+			return `<p><a href="` + html.EscapeString(filteredTabURL(matterID, v.Token, backFilter(r.URL.Query()))) + `">Back to the wiki</a></p>`
+		}
+		return `<p class="muted">The page exactly as Doc Tender's Markdown copy has it.</p>` +
+			`<pre class="source">` + html.EscapeString(src.Text) + `</pre>`
+	})
+	s.renderScreen(w, "Source", template.HTML(b.String()))
 }
 
 func (s *Server) sourcePageHTML(w http.ResponseWriter, r *http.Request, v viewer) {
@@ -375,10 +396,16 @@ func (s *Server) rebuildAllPage(w http.ResponseWriter, r *http.Request, v viewer
 	if !s.requireMatter(w, r, v, matterID) {
 		return
 	}
-	s.render(w, "Rebuild from documents", template.HTML(`<h1>Rebuild from documents</h1>`+
-		`<p class="muted">Builds the wiki again from the newest Markdown copy of every document on the matter. Each document runs four AI passes.</p>`+
-		`<form method="post" action="`+Prefix+`/api/matters/`+url.PathEscape(matterID)+`/rebuild">`+postFields(r, v)+
-		`<button type="submit">Rebuild from documents</button></form>`))
+	var b strings.Builder
+	b.WriteString(`<h1>Rebuild from documents</h1>`)
+	s.layout(r, "rebuild").draw(&b, func(panel string) string {
+		if panel == "about" {
+			return `<p class="muted">Builds the wiki again from the newest Markdown copy of every document on the matter. Each document runs four AI passes.</p>`
+		}
+		return `<form method="post" action="` + Prefix + `/api/matters/` + url.PathEscape(matterID) + `/rebuild">` + postFields(r, v) +
+			`<button type="submit">Rebuild from documents</button></form>`
+	})
+	s.renderScreen(w, "Rebuild from documents", template.HTML(b.String()))
 }
 
 func (s *Server) rebuildOnePage(w http.ResponseWriter, r *http.Request, v viewer) {
@@ -392,18 +419,25 @@ func (s *Server) rebuildOnePage(w http.ResponseWriter, r *http.Request, v viewer
 		return
 	}
 	var b strings.Builder
-	b.WriteString(`<h1>Rebuild document</h1><p class="muted">Rebuilding one document replaces only that document's facts and keeps the run history.</p>`)
-	if len(files) == zero {
-		b.WriteString(`<p>No documents on this matter.</p>`)
-	}
-	b.WriteString(`<ul class="status-list">`)
-	for _, f := range files {
-		b.WriteString(`<li><strong>` + html.EscapeString(f.Name) + `</strong> <form style="display:inline" method="post" action="` +
-			Prefix + `/api/matters/` + url.PathEscape(matterID) + `/files/` + url.PathEscape(f.ID) + `/rebuild">` + postFields(r, v) +
-			`<button type="submit">Rebuild</button></form></li>`)
-	}
-	b.WriteString(`</ul>`)
-	s.render(w, "Rebuild document", template.HTML(b.String()))
+	b.WriteString(`<h1>Rebuild document</h1>`)
+	s.layout(r, "rebuild-one").draw(&b, func(panel string) string {
+		if panel == "about" {
+			return `<p class="muted">Rebuilding one document replaces only that document's facts and keeps the run history.</p>`
+		}
+		var p strings.Builder
+		if len(files) == zero {
+			p.WriteString(`<p>No documents on this matter.</p>`)
+		}
+		p.WriteString(`<ul class="status-list">`)
+		for _, f := range files {
+			p.WriteString(`<li><strong>` + html.EscapeString(f.Name) + `</strong> <form style="display:inline" method="post" action="` +
+				Prefix + `/api/matters/` + url.PathEscape(matterID) + `/files/` + url.PathEscape(f.ID) + `/rebuild">` + postFields(r, v) +
+				`<button type="submit">Rebuild</button></form></li>`)
+		}
+		p.WriteString(`</ul>`)
+		return p.String()
+	})
+	s.renderScreen(w, "Rebuild document", template.HTML(b.String()))
 }
 
 func (s *Server) exportPage(w http.ResponseWriter, r *http.Request, v viewer) {
@@ -411,14 +445,19 @@ func (s *Server) exportPage(w http.ResponseWriter, r *http.Request, v viewer) {
 	if !s.requireMatter(w, r, v, matterID) {
 		return
 	}
-	if !hasRole(v.Roles, "attorney") {
-		s.render(w, "Export wiki", template.HTML(`<h1>Export wiki</h1><p class="muted">Export is for attorneys: it is attorney-only work product.</p>`))
-		return
-	}
-	s.render(w, "Export wiki", template.HTML(`<h1>Export wiki</h1>`+
-		`<p class="muted">Saves the wiki as a Markdown file on the matter, attorney-only and marked work product, with privileged facts flagged.</p>`+
-		`<form method="post" action="`+Prefix+`/api/matters/`+url.PathEscape(matterID)+`/export">`+postFields(r, v)+
-		`<button type="submit">Export</button></form>`))
+	var b strings.Builder
+	b.WriteString(`<h1>Export wiki</h1>`)
+	s.layout(r, "export").draw(&b, func(panel string) string {
+		if panel == "about" {
+			return `<p class="muted">Saves the wiki as a Markdown file on the matter, attorney-only and marked work product, with privileged facts flagged.</p>`
+		}
+		if !hasRole(v.Roles, "attorney") {
+			return `<p class="muted">Export is for attorneys: it is attorney-only work product.</p>`
+		}
+		return `<form method="post" action="` + Prefix + `/api/matters/` + url.PathEscape(matterID) + `/export">` + postFields(r, v) +
+			`<button type="submit">Export</button></form>`
+	})
+	s.renderScreen(w, "Export wiki", template.HTML(b.String()))
 }
 
 type wikiFact struct {

@@ -102,6 +102,16 @@ func (s *Server) static(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) render(w http.ResponseWriter, title string, body template.HTML) {
+	s.renderPage(w, title, body, false)
+}
+
+// renderScreen draws a screen whose panels the viewer arranges; it links the core's
+// stylesheet, which styles the setup bar and Customize buttons.
+func (s *Server) renderScreen(w http.ResponseWriter, title string, body template.HTML) {
+	s.renderPage(w, title, body, true)
+}
+
+func (s *Server) renderPage(w http.ResponseWriter, title string, body template.HTML, screen bool) {
 	layout, err := pagesFS.ReadFile("pages/layout.html")
 	if err != nil {
 		http.Error(w, "layout", http.StatusInternalServerError)
@@ -113,7 +123,7 @@ func (s *Server) render(w http.ResponseWriter, title string, body template.HTML)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = t.Execute(w, map[string]any{"Title": title, "Body": body})
+	_ = t.Execute(w, map[string]any{"Title": title, "Body": body, "Screen": screen})
 }
 
 // pathParams are the {name} parts of a route's path.

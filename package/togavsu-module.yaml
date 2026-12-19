@@ -2,7 +2,7 @@
 # fact tied to its source page, declarant and (when discovery is installed) exhibit number.
 id: matter-wiki
 name: Matter wiki
-version: "1.0.1"
+version: "1.0.2"
 author: Chariton Media
 homepage: https://github.com/CharitonMedia/togavsu-matter-wiki
 license: Same as Togavsu
@@ -66,6 +66,48 @@ matter_items:
     kind: action
     title: Export wiki
     path: /matter/export
+# Screens each firm user can arrange: move, hide, and save panels as setups. Panels are
+# listed in the order the screen draws them before anyone changes it.
+layout_pages:
+  - id: wiki
+    title: Wiki tab
+    panels:
+      - id: actions
+        title: Actions
+      - id: filters
+        title: Filters
+      - id: status
+        title: Build status
+      - id: pages
+        title: Wiki pages
+  - id: source
+    title: Source page
+    panels:
+      - id: text
+        title: Page text
+      - id: back
+        title: Back to the wiki
+  - id: rebuild
+    title: Rebuild from documents
+    panels:
+      - id: about
+        title: What this does
+      - id: form
+        title: Rebuild
+  - id: rebuild-one
+    title: Rebuild document
+    panels:
+      - id: about
+        title: What this does
+      - id: documents
+        title: Documents
+  - id: export
+    title: Export wiki
+    panels:
+      - id: about
+        title: What this does
+      - id: form
+        title: Export
 help:
   heading: Matter wiki
   pages:
@@ -91,6 +133,8 @@ help:
           on one document replaces only that document's facts and keeps the run history.
         - **Export** writes an attorney-only work-product Markdown file on the matter, with
           privileged facts flagged.
+
+        Each person can arrange these screens. Click **Customize** to move or hide panels, and **Save as** to keep a setup.
 
         Every action is also a JSON endpoint for agents, with a context token the core
         issues. See the **Agent endpoints** page for the list of endpoints, the token
