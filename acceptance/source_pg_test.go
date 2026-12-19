@@ -59,7 +59,7 @@ func TestSource_factCitationOpensVerbatimPage(t *testing.T) {
 	}
 }
 
-func TestSource_attorneyOnlyAndWalled(t *testing.T) {
+func TestSource_attorneyOnly(t *testing.T) {
 	k := installed(t)
 	w := k.world()
 	fileID, versionID := k.uploadAttorneyOnlyFile(coretest.Attorney, w.Matter, "secret-depo.txt", []byte(depositionMD))
@@ -70,19 +70,19 @@ func TestSource_attorneyOnlyAndWalled(t *testing.T) {
 	if r := k.do(coretest.Staff, http.MethodGet, "/api/matters/"+w.Matter+"/files/"+fileID+"/pages/1", w.Matter, nil); r.Code != http.StatusNotFound || strings.Contains(r.Body, "intersection") {
 		t.Fatalf("staff read an attorney-only source: %d %s", r.Code, r.Body)
 	}
-	walled := k.Walled
-	wf, wv := k.uploadFile(coretest.Attorney, walled, "walled-depo.txt", []byte(depositionMD))
-	k.SeedMarkdownRendition(k.Attorney, wf, wv, depositionMD)
-	if r := k.do(coretest.Attorney, http.MethodPost, "/api/matters/"+walled+"/files/"+wf+"/rebuild", walled, nil); r.Code != http.StatusOK {
-		t.Fatalf("rebuild walled: %d %s", r.Code, r.Body)
+	open, ov := k.uploadFile(coretest.Attorney, w.Matter, "avery-deposition.txt", []byte(depositionMD))
+	k.SeedMarkdownRendition(k.Attorney, open, ov, depositionMD)
+	if r := k.do(coretest.Attorney, http.MethodPost, "/api/matters/"+w.Matter+"/files/"+open+"/rebuild", w.Matter, nil); r.Code != http.StatusOK {
+		t.Fatalf("rebuild: %d %s", r.Code, r.Body)
 	}
-	staffTok := k.ctx(coretest.Staff, k.Open)
+	// Staff read every file that isn't marked attorney-only.
+	staffTok := k.ctx(coretest.Staff, w.Matter)
 	for _, path := range []string{
-		"/api/matters/" + walled + "/files/" + wf + "/pages/1",
-		"/source?matter_id=" + walled + "&file_id=" + wf + "&page=1",
+		"/api/matters/" + w.Matter + "/files/" + open + "/pages/1",
+		"/source?matter_id=" + w.Matter + "&file_id=" + open + "&page=1",
 	} {
-		if r := k.Staff.Do("GET", at(path, staffTok), nil); r.Code == http.StatusOK || strings.Contains(r.Body, "intersection") {
-			t.Fatalf("staff outside the wall read %s: %d %s", path, r.Code, r.Body)
+		if r := k.Staff.Do("GET", at(path, staffTok), nil); r.Code != http.StatusOK || !strings.Contains(r.Body, "intersection") {
+			t.Fatalf("staff read %s: %d %s", path, r.Code, r.Body)
 		}
 	}
 }

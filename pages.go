@@ -588,7 +588,7 @@ WHERE f.matter_id = $1`
 }
 
 // loadPages files the listed facts under their wiki pages. A page with none of the
-// listed facts (all walled off, filtered out or rebuilt away) is left out.
+// listed facts (all hidden from the viewer, filtered out or rebuilt away) is left out.
 func (s *Server) loadPages(ctx context.Context, out *wikiData) error {
 	listed := map[string]bool{}
 	for _, f := range out.Facts {

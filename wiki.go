@@ -3,7 +3,7 @@
 // page, declarant and (when discovery is installed) exhibit number.
 //
 // The module runs in its own container. It reaches core records only through the core
-// API with its scoped token and the viewer's context token, so walls, roles and
+// API with its scoped token and the viewer's context token, so roles and
 // attorney-only rules come from the core. It keeps its own rows in schema mod_matter_wiki.
 package matterwiki
 
@@ -24,7 +24,7 @@ import (
 const ID = "matter-wiki"
 
 // Version is the module version from the manifest.
-const Version = "1.0.2"
+const Version = "1.0.3"
 
 // Prefix is where the core serves the module's pages.
 const Prefix = "/m/" + ID
