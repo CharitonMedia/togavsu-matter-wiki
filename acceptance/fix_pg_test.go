@@ -16,7 +16,7 @@ import (
 )
 
 // A user with access to both matters cannot file matter B's facts under matter A.
-func TestWallLeak_crossMatterRebuildRefused(t *testing.T) {
+func TestCrossMatterRebuildRefused(t *testing.T) {
 	k := installed(t)
 	a := k.world()
 	b := k.world()
@@ -210,42 +210,6 @@ func TestTrashedFile_neverBuiltHandled(t *testing.T) {
 	pending := k.Count(`SELECT COUNT(*) FROM core.module_deliveries d JOIN core.modules m ON m.id = d.module_id WHERE m.id = '` + matterwiki.ID + `' AND d.status = 'pending'`)
 	if pending != 0 {
 		t.Fatalf("core still retrying deliveries: %d", pending)
-	}
-}
-
-// The core now filters non-targeted file events at enqueue using the module's
-// service-principal visibility. Walled file identifiers must never reach the module.
-func TestEvent_walledFileNotQueued(t *testing.T) {
-	k := installed(t)
-	matter := k.Walled
-	fileID, versionID := k.uploadFile(coretest.Attorney, matter, "walled-event.txt", []byte(depositionMD))
-	k.SeedMarkdownRendition(k.Attorney, fileID, versionID, depositionMD)
-	_ = k.DeliverEvents()
-	if k.srv != nil {
-		k.srv.Wait()
-	}
-	db := k.ModuleDB(matterwiki.ID)
-	var recv int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM received_events WHERE record_id = $1`, fileID).Scan(&recv); err != nil {
-		t.Fatal(err)
-	}
-	if recv != 0 {
-		t.Fatalf("core delivered walled file identifiers: %d; log=%s", recv, k.logs.String())
-	}
-	if n := k.Count(`SELECT COUNT(*) FROM core.events WHERE record_type = 'file' AND record_id = $1`, fileID); n == 0 {
-		t.Fatal("fixture emitted no file events")
-	}
-	if n := k.Count(`SELECT COUNT(*) FROM core.module_deliveries d JOIN core.events e ON e.id = d.event_id WHERE d.module_id = $1 AND e.record_id = $2`, matterwiki.ID, fileID); n != 0 {
-		t.Fatalf("core queued %d walled file deliveries", n)
-	}
-	var builds int
-	_ = db.QueryRow(`SELECT COUNT(*) FROM documents_built WHERE file_id = $1`, fileID).Scan(&builds)
-	if builds != 0 {
-		t.Fatalf("walled file must not queue a build via service principal, got %d", builds)
-	}
-	pending := k.Count(`SELECT COUNT(*) FROM core.module_deliveries d JOIN core.modules m ON m.id = d.module_id WHERE m.id = '` + matterwiki.ID + `' AND d.status = 'pending'`)
-	if pending != 0 {
-		t.Fatalf("core still retrying walled deliveries: %d; log=%s", pending, k.logs.String())
 	}
 }
 

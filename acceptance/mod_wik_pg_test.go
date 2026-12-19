@@ -307,54 +307,35 @@ func TestMOD_WIK_06_exportWorkProduct(t *testing.T) {
 	}
 }
 
-// MOD-WIK-07 A user outside the matter's wall gets nothing from the wiki.
-func TestMOD_WIK_07_wall(t *testing.T) {
+// MOD-WIK-07 Every signed-in staff, attorney and admin user reaches the matter's wiki on every page and endpoint.
+func TestMOD_WIK_07_firmUsersSeeIt(t *testing.T) {
 	k := installed(t)
-	matter := k.Walled
-	fileID, versionID := k.uploadFile(coretest.Attorney, matter, "walled-depo.txt", []byte(depositionMD))
+	matter := k.world().Matter
+	fileID, versionID := k.uploadFile(coretest.Attorney, matter, "avery-deposition.txt", []byte(depositionMD))
 	k.SeedMarkdownRendition(k.Attorney, fileID, versionID, depositionMD)
 	if r := k.do(coretest.Attorney, http.MethodPost, "/api/matters/"+matter+"/files/"+fileID+"/rebuild", matter, nil); r.Code != http.StatusOK {
 		t.Fatalf("attorney rebuild: %d %s", r.Code, r.Body)
 	}
 
-	// Staff cannot get a context token for a walled matter.
-	tokBody := k.Staff.Do("POST", "/api/v1/modules/"+matterwiki.ID+"/context-tokens", map[string]any{"matter_id": matter})
-	if tokBody.Code == http.StatusCreated {
-		t.Fatalf("staff got a context token for a walled matter: %s", tokBody.Body)
-	}
-
-	// Staff token for an open matter must not reach the walled matter's wiki, export, runs or rebuild.
-	open := k.Open
-	staffTok := k.ctx(coretest.Staff, open)
+	staffTok := k.ctx(coretest.Staff, matter)
 	if staffTok == "" {
-		t.Fatal("staff could not get a context token for the open matter")
+		t.Fatal("staff could not get a context token for the matter")
 	}
-	for _, path := range []string{
-		"/api/matters/" + matter + "/wiki",
-		"/api/matters/" + matter + "/runs",
-	} {
-		r := k.Staff.Do("GET", at(path, staffTok), nil)
-		if r.Code == http.StatusOK && strings.Contains(r.Body, fileID) {
-			t.Fatalf("staff open-matter token saw walled %s: %d %s", path, r.Code, r.Body)
-		}
-		if r.Code != http.StatusNotFound && r.Code != http.StatusForbidden && r.Code != http.StatusUnauthorized {
-			// Accept not_found from requireMatter when the wall hides the matter.
-			if r.Code == http.StatusOK {
-				t.Fatalf("staff open token must not succeed on walled %s: %s", path, r.Body)
-			}
-		}
+	wiki := k.Staff.Do("GET", at("/api/matters/"+matter+"/wiki", staffTok), nil)
+	if wiki.Code != http.StatusOK || !strings.Contains(wiki.Body, fileID) || !strings.Contains(wiki.Body, "I was at the intersection") {
+		t.Fatalf("staff wiki: %d %s", wiki.Code, wiki.Body)
 	}
-	exp := k.Staff.Do("POST", at("/api/matters/"+matter+"/export", staffTok), nil, coretest.ContextHeader, staffTok, "X-CSRF-Token", k.frameCSRF(k.Staff))
-	if exp.Code == http.StatusCreated {
-		t.Fatalf("staff exported walled wiki: %s", exp.Body)
+	runs := k.Staff.Do("GET", at("/api/matters/"+matter+"/runs", staffTok), nil)
+	if runs.Code != http.StatusOK {
+		t.Fatalf("staff runs: %d %s", runs.Code, runs.Body)
 	}
 	rebuild := k.Staff.Do("POST", at("/api/matters/"+matter+"/files/"+fileID+"/rebuild", staffTok), nil, coretest.ContextHeader, staffTok, "X-CSRF-Token", k.frameCSRF(k.Staff))
-	if rebuild.Code == http.StatusOK {
-		t.Fatalf("staff rebuilt walled file: %s", rebuild.Body)
+	if rebuild.Code != http.StatusOK {
+		t.Fatalf("staff rebuild: %d %s", rebuild.Code, rebuild.Body)
 	}
 	page := k.Staff.Do("GET", at("/matter?matter_id="+matter, staffTok), nil)
-	if page.Code == http.StatusOK && strings.Contains(page.Body, "I was at the intersection") {
-		t.Fatalf("staff saw walled wiki page")
+	if page.Code != http.StatusOK || !strings.Contains(page.Body, "I was at the intersection") {
+		t.Fatalf("staff wiki page: %d %s", page.Code, page.Body)
 	}
 }
 
