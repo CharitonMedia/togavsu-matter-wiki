@@ -36,8 +36,8 @@ func TestWallLeak_crossMatterRebuildRefused(t *testing.T) {
 	}
 }
 
-// Staff do not see facts from an attorney-only file.
-func TestAttorneyOnlyFileFactsHiddenFromStaff(t *testing.T) {
+// Staff see facts from an attorney-only file exactly when the core shows them the file.
+func TestAttorneyOnlyFileFactsFollowCore(t *testing.T) {
 	k := installed(t)
 	w := k.world()
 	fileID, versionID := k.uploadAttorneyOnlyFile(coretest.Attorney, w.Matter, "secret-depo.txt", []byte(depositionMD))
@@ -53,11 +53,17 @@ func TestAttorneyOnlyFileFactsHiddenFromStaff(t *testing.T) {
 	if staff.Code != http.StatusOK {
 		t.Fatalf("staff wiki: %d %s", staff.Code, staff.Body)
 	}
+	if k.coreShows(coretest.Staff, fileID) {
+		if !strings.Contains(staff.Body, "I was at the intersection") {
+			t.Fatalf("staff miss facts the core shows them: %s", staff.Body)
+		}
+		return
+	}
 	if strings.Contains(staff.Body, "I was at the intersection") || strings.Contains(staff.Body, fileID) {
-		t.Fatalf("staff saw attorney-only facts: %s", staff.Body)
+		t.Fatalf("staff saw facts of a file the core hides from them: %s", staff.Body)
 	}
 	if !strings.Contains(staff.Body, `"pages":[]`) {
-		t.Fatalf("staff saw wiki pages filing attorney-only facts: %s", staff.Body)
+		t.Fatalf("staff saw wiki pages filing facts of a file the core hides from them: %s", staff.Body)
 	}
 }
 
@@ -388,13 +394,15 @@ func TestFrames_openAsTheCoreFramesThem(t *testing.T) {
 			t.Fatalf("matter action %s: %d %s", item, page.Code, page.Body)
 		}
 	}
-	// Staff see the export action say it is for attorneys, with no Export button.
-	staffExport := k.matterItem(coretest.Staff, "export", w.Matter)
-	if staffExport.Code != http.StatusOK || strings.Contains(staffExport.Body, "/export\"") || !strings.Contains(staffExport.Body, "for attorneys") {
-		t.Fatalf("staff export action: %d %s", staffExport.Code, staffExport.Body)
-	}
-	if tab := k.Tab(coretest.Staff, matterwiki.ID, "wiki", w.Matter); strings.Contains(tab.Body, "/export\"") {
-		t.Fatalf("staff Wiki tab shows Export: %s", tab.Body)
+	// Staff and admins get the same Export action and button as attorneys.
+	for _, who := range []string{coretest.Staff, coretest.Admin} {
+		page := k.matterItem(who, "export", w.Matter)
+		if page.Code != http.StatusOK || !strings.Contains(page.Body, "/export\"") || strings.Contains(page.Body, "Export is for") {
+			t.Fatalf("%s export action: %d %s", who, page.Code, page.Body)
+		}
+		if tab := k.Tab(who, matterwiki.ID, "wiki", w.Matter); tab.Code != http.StatusOK || !strings.Contains(tab.Body, "/export\"") {
+			t.Fatalf("%s Wiki tab has no Export: %d %s", who, tab.Code, tab.Body)
+		}
 	}
 	// The filter form keeps the token so a filtered view opens too.
 	filtered := k.Attorney.Do("GET", at("/matter?matter_id="+w.Matter+"&declarant=Riley+Placeholder", k.ctx(coretest.Attorney, w.Matter)), nil)

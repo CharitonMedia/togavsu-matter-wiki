@@ -59,6 +59,12 @@ func contextToken(r *http.Request) string {
 	return r.URL.Query().Get("context")
 }
 
+// firmMember is true for a person on the firm's side: an attorney, a staff member or
+// an admin. They all get the same work tools; only settings stay with admins.
+func firmMember(roles []string) bool {
+	return hasRole(roles, "attorney") || hasRole(roles, "staff") || hasRole(roles, "admin")
+}
+
 func hasRole(roles []string, want string) bool {
 	for _, r := range roles {
 		if r == want {

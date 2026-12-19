@@ -67,8 +67,13 @@ func TestSource_attorneyOnlyAndWalled(t *testing.T) {
 	if r := k.do(coretest.Attorney, http.MethodPost, "/api/matters/"+w.Matter+"/files/"+fileID+"/rebuild", w.Matter, nil); r.Code != http.StatusOK {
 		t.Fatalf("rebuild: %d %s", r.Code, r.Body)
 	}
-	if r := k.do(coretest.Staff, http.MethodGet, "/api/matters/"+w.Matter+"/files/"+fileID+"/pages/1", w.Matter, nil); r.Code != http.StatusNotFound || strings.Contains(r.Body, "intersection") {
-		t.Fatalf("staff read an attorney-only source: %d %s", r.Code, r.Body)
+	// Staff read an attorney-only source exactly when the core shows them the file.
+	if r := k.do(coretest.Staff, http.MethodGet, "/api/matters/"+w.Matter+"/files/"+fileID+"/pages/1", w.Matter, nil); k.coreShows(coretest.Staff, fileID) {
+		if r.Code != http.StatusOK || !strings.Contains(r.Body, "intersection") {
+			t.Fatalf("staff can't read a source the core shows them: %d %s", r.Code, r.Body)
+		}
+	} else if r.Code != http.StatusNotFound || strings.Contains(r.Body, "intersection") {
+		t.Fatalf("staff read a source the core hides from them: %d %s", r.Code, r.Body)
 	}
 	walled := k.Walled
 	wf, wv := k.uploadFile(coretest.Attorney, walled, "walled-depo.txt", []byte(depositionMD))
