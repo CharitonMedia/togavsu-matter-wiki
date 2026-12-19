@@ -168,6 +168,14 @@ func (s *Server) openapi(w http.ResponseWriter, _ *http.Request) {
 		if len(params) > 0 {
 			op["parameters"] = params
 		}
+		if len(rt.Body) > 0 {
+			props := map[string]any{}
+			for _, f := range rt.Body {
+				props[f.Name] = map[string]any{"type": f.Type, "description": f.About}
+			}
+			op["requestBody"] = map[string]any{"required": false, "content": map[string]any{"application/json": map[string]any{
+				"schema": map[string]any{"type": "object", "properties": props}}}}
+		}
 		p[strings.ToLower(rt.Method)] = op
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

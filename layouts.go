@@ -56,7 +56,6 @@ func (s *Server) layout(r *http.Request, page string) screenLayout {
 	}
 	v, err := modulekit.LayoutViewFor(r, s.layoutClient(), page, layoutAction)
 	if err == nil {
-		v.CSRF = r.Header.Get(modulekit.FrameSessionCSRFHeader)
 		return screenLayout{LayoutView: v, live: true}
 	}
 	s.c.Log.Printf("matter-wiki: layout of %s: %v", page, err)
@@ -68,8 +67,8 @@ var (
 	declaredPages map[string]modulekit.LayoutPage
 )
 
-// declaredLayout is page as the manifest declares it: the standard layout.
-func declaredLayout(page string) modulekit.LayoutArrangement {
+// declaredPage is page as the manifest declares it, and whether it declares one.
+func declaredPage(page string) (modulekit.LayoutPage, bool) {
 	declaredOnce.Do(func() {
 		declaredPages = map[string]modulekit.LayoutPage{}
 		raw, err := packageFS.ReadFile("package/" + modulekit.ManifestFile)
@@ -84,7 +83,13 @@ func declaredLayout(page string) modulekit.LayoutArrangement {
 			declaredPages[p.ID] = p
 		}
 	})
-	p := declaredPages[page]
+	p, ok := declaredPages[page]
+	return p, ok
+}
+
+// declaredLayout is page as the manifest declares it: the standard layout.
+func declaredLayout(page string) modulekit.LayoutArrangement {
+	p, _ := declaredPage(page)
 	a := modulekit.LayoutArrangement{Page: modulekit.LayoutPageID(ID, page), Title: p.Title}
 	for _, side := range []bool{false, true} {
 		order := zero

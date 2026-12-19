@@ -78,3 +78,48 @@ func TestStaffArrangesWikiTab(t *testing.T) {
 		t.Fatalf("the attorney's tab changed: %v", panels(r.Body))
 	}
 }
+
+// An agent arranges the same screen through the module's JSON endpoints on the real
+// core: the move shows in the next read and on the drawn tab, an undeclared page
+// answers 404, and the attorney's arrangement stays standard.
+func TestStaffArrangesWikiTabThroughAPI(t *testing.T) {
+	k := installed(t)
+	w := k.world()
+	order := func(r coretest.Resp) []string {
+		var a struct {
+			Panels []struct {
+				ID     string `json:"id"`
+				Hidden bool   `json:"hidden"`
+			} `json:"panels"`
+		}
+		if err := json.Unmarshal([]byte(r.Body), &a); err != nil {
+			t.Fatalf("arrangement: %d %s", r.Code, r.Body)
+		}
+		var ids []string
+		for _, p := range a.Panels {
+			if !p.Hidden {
+				ids = append(ids, p.ID)
+			}
+		}
+		return ids
+	}
+	if r := k.do(coretest.Staff, http.MethodGet, "/api/layouts/wiki", w.Matter, nil); r.Code != http.StatusOK || !slices.Equal(order(r), []string{"actions", "filters", "status", "pages"}) {
+		t.Fatalf("standard read: %d %s", r.Code, r.Body)
+	}
+	if r := k.do(coretest.Staff, http.MethodPost, "/api/layouts/wiki/panels/pages/up", w.Matter, map[string]any{"past": "status"}); r.Code != http.StatusOK || !slices.Equal(order(r), []string{"actions", "filters", "pages", "status"}) {
+		t.Fatalf("move: %d %s", r.Code, r.Body)
+	}
+	if r := k.do(coretest.Staff, http.MethodPost, "/api/layouts/wiki/panels/filters/hide", w.Matter, nil); r.Code != http.StatusOK || !slices.Equal(order(r), []string{"actions", "pages", "status"}) {
+		t.Fatalf("hide: %d %s", r.Code, r.Body)
+	}
+	tok := k.ctx(coretest.Staff, w.Matter)
+	if r := k.As(coretest.Staff).Do("GET", at("/matter?matter_id="+url.QueryEscape(w.Matter), tok), nil); !slices.Equal(panels(r.Body), []string{"actions", "pages", "status"}) {
+		t.Fatalf("drawn tab after the API changes: %v", panels(r.Body))
+	}
+	if r := k.do(coretest.Staff, http.MethodGet, "/api/layouts/not-a-screen", w.Matter, nil); r.Code != http.StatusNotFound {
+		t.Fatalf("undeclared page: %d %s", r.Code, r.Body)
+	}
+	if r := k.do(coretest.Attorney, http.MethodGet, "/api/layouts/wiki", w.Matter, nil); r.Code != http.StatusOK || !slices.Equal(order(r), []string{"actions", "filters", "status", "pages"}) {
+		t.Fatalf("attorney read: %d %s", r.Code, r.Body)
+	}
+}

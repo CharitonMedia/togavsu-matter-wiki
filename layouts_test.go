@@ -72,12 +72,15 @@ func (c *layoutCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, a)
 }
 
-func newLayoutCore(t *testing.T) (*layoutCore, *Server) {
+// newLayoutCore starts the fake core and a server that calls it; modTok is the module's
+// core token and ctx the viewer's context token, both made at run time.
+func newLayoutCore(t *testing.T) (c *layoutCore, s *Server, modTok, ctx string) {
 	t.Helper()
-	c := &layoutCore{pages: map[string]*modulekit.LayoutArrangement{}}
+	c = &layoutCore{pages: map[string]*modulekit.LayoutArrangement{}}
 	srv := httptest.NewServer(c)
 	t.Cleanup(srv.Close)
-	return c, New(Config{Core: srv.URL, Token: "module-token"})
+	modTok, ctx = testToken(t), testToken(t)
+	return c, New(Config{Core: srv.URL, Token: modTok}), modTok, ctx
 }
 
 var panelIDs = regexp.MustCompile(`<section class="card panel" id="panel-([a-z-]+)">`)
@@ -112,12 +115,12 @@ func drawn(s *Server, r *http.Request, page string) string {
 // Every screen is declared with at least two panels and draws them in the declared
 // order with the setup bar; the action pages do so through their real handlers.
 func TestScreensDrawDeclaredOrder(t *testing.T) {
-	_, s := newLayoutCore(t)
+	_, s, _, ctx := newLayoutCore(t)
 	for _, page := range []string{"wiki", "source", "rebuild", "rebuild-one", "export"} {
 		if len(declaredLayout(page).Panels) < two {
 			t.Fatalf("%s: the manifest declares %d panels", page, len(declaredLayout(page).Panels))
 		}
-		html := drawn(s, httptest.NewRequest(http.MethodGet, "/matter?context=ctx-staff", nil), page)
+		html := drawn(s, httptest.NewRequest(http.MethodGet, "/matter?context="+ctx, nil), page)
 		if got := panels(html); !slices.Equal(got, declaredIDs(page)) || !strings.Contains(html, `id="page-setups"`) {
 			t.Fatalf("%s drew %v, want %v with the setup bar", page, got, declaredIDs(page))
 		}
@@ -125,7 +128,7 @@ func TestScreensDrawDeclaredOrder(t *testing.T) {
 	h := s.Handler()
 	for path, page := range map[string]string{"/matter/rebuild": "rebuild", "/matter/rebuild-one": "rebuild-one", "/matter/export": "export"} {
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path+"?matter_id=m-1&context=ctx-staff", nil))
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path+"?matter_id=m-1&context="+ctx, nil))
 		body := w.Body.String()
 		if w.Code != http.StatusOK || !slices.Equal(panels(body), declaredIDs(page)) || !strings.Contains(body, `href="/ui/static/app.css"`) || !strings.Contains(body, `action="/m/matter-wiki/layout/reset"`) {
 			t.Fatalf("%s: %d %v\n%s", path, w.Code, panels(body), body)
@@ -136,7 +139,7 @@ func TestScreensDrawDeclaredOrder(t *testing.T) {
 // A Customize post goes through the module to the core as the viewer, and the screen
 // then draws the new order; Hide takes a panel off the screen.
 func TestLayoutFormRoundTrip(t *testing.T) {
-	c, s := newLayoutCore(t)
+	c, s, modTok, ctx := newLayoutCore(t)
 	h := s.Handler()
 	post := func(f url.Values) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodPost, "/layout/panel", strings.NewReader(f.Encode()))
@@ -146,23 +149,23 @@ func TestLayoutFormRoundTrip(t *testing.T) {
 		return w
 	}
 	screen := func() []string {
-		return panels(drawn(s, httptest.NewRequest(http.MethodGet, "/matter?context=ctx-staff", nil), "wiki"))
+		return panels(drawn(s, httptest.NewRequest(http.MethodGet, "/matter?context="+ctx, nil), "wiki"))
 	}
 	if got := screen(); !slices.Equal(got, []string{"actions", "filters", "status", "pages"}) {
 		t.Fatalf("before: %v", got)
 	}
-	back := "/m/matter-wiki/matter?context=ctx-staff"
-	w := post(url.Values{"context": {"ctx-staff"}, "page": {"wiki"}, "back": {back}, "panel": {"pages"}, "op": {"up"}, "past": {"status"}, "edit": {"1"}})
+	back := "/m/matter-wiki/matter?context=" + ctx
+	w := post(url.Values{"context": {ctx}, "page": {"wiki"}, "back": {back}, "panel": {"pages"}, "op": {"up"}, "past": {"status"}, "edit": {"1"}})
 	if loc := w.Header().Get("Location"); w.Code != http.StatusSeeOther || !strings.HasPrefix(loc, "/m/matter-wiki/matter?") || !strings.Contains(loc, "edit=1") {
 		t.Fatalf("panel post: %d %s", w.Code, loc)
 	}
-	if last := c.calls[len(c.calls)-1]; last != "POST /api/v1/modules/matter-wiki/layout-pages/wiki/panels/pages/up Bearer module-token ctx-staff" {
+	if last := c.calls[len(c.calls)-1]; last != "POST /api/v1/modules/matter-wiki/layout-pages/wiki/panels/pages/up Bearer "+modTok+" "+ctx {
 		t.Fatalf("core call: %s", last)
 	}
 	if got := screen(); !slices.Equal(got, []string{"actions", "filters", "pages", "status"}) {
 		t.Fatalf("after move: %v", got)
 	}
-	post(url.Values{"context": {"ctx-staff"}, "page": {"wiki"}, "back": {back}, "panel": {"filters"}, "op": {"hide"}})
+	post(url.Values{"context": {ctx}, "page": {"wiki"}, "back": {back}, "panel": {"filters"}, "op": {"hide"}})
 	if got := screen(); !slices.Equal(got, []string{"actions", "pages", "status"}) {
 		t.Fatalf("after hide: %v", got)
 	}
@@ -177,9 +180,10 @@ func TestLayoutFormRoundTrip(t *testing.T) {
 func TestScreensFallBackWithNoCore(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	srv.Close()
-	s := New(Config{Core: srv.URL, Token: "module-token"})
+	s := New(Config{Core: srv.URL, Token: testToken(t)})
+	ctx := testToken(t)
 	for _, page := range []string{"wiki", "source", "rebuild", "rebuild-one", "export"} {
-		html := drawn(s, httptest.NewRequest(http.MethodGet, "/matter?context=ctx-staff&edit=1", nil), page)
+		html := drawn(s, httptest.NewRequest(http.MethodGet, "/matter?context="+ctx+"&edit=1", nil), page)
 		if got := panels(html); !slices.Equal(got, declaredIDs(page)) || strings.Contains(html, "page-setups") || strings.Contains(html, "panel-ops") {
 			t.Fatalf("%s fallback drew %v", page, got)
 		}
