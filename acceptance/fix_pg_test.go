@@ -16,7 +16,7 @@ import (
 )
 
 // A user with access to both matters cannot file matter B's facts under matter A.
-func TestWallLeak_crossMatterRebuildRefused(t *testing.T) {
+func TestCrossMatterRebuildRefused(t *testing.T) {
 	k := installed(t)
 	a := k.world()
 	b := k.world()
@@ -36,7 +36,8 @@ func TestWallLeak_crossMatterRebuildRefused(t *testing.T) {
 	}
 }
 
-// Staff see facts from an attorney-only file exactly when the core shows them the file.
+// Staff see facts from a firm-only (attorney-only) file; when the core hides a file from
+// a viewer, the module hides its facts and pages too.
 func TestAttorneyOnlyFileFactsFollowCore(t *testing.T) {
 	k := installed(t)
 	w := k.world()
@@ -50,20 +51,20 @@ func TestAttorneyOnlyFileFactsFollowCore(t *testing.T) {
 		t.Fatalf("attorney should see facts: %d %s", att.Code, att.Body)
 	}
 	staff := k.do(coretest.Staff, http.MethodGet, "/api/matters/"+w.Matter+"/wiki", w.Matter, nil)
-	if staff.Code != http.StatusOK {
-		t.Fatalf("staff wiki: %d %s", staff.Code, staff.Body)
+	if staff.Code != http.StatusOK || !strings.Contains(staff.Body, "I was at the intersection") {
+		t.Fatalf("staff miss facts of a firm-only file: %d %s", staff.Code, staff.Body)
 	}
-	if k.coreShows(coretest.Staff, fileID) {
-		if !strings.Contains(staff.Body, "I was at the intersection") {
-			t.Fatalf("staff miss facts the core shows them: %s", staff.Body)
-		}
-		return
+	k.setHideFileGet(fileID)
+	defer k.setHideFileGet("")
+	hidden := k.do(coretest.Staff, http.MethodGet, "/api/matters/"+w.Matter+"/wiki", w.Matter, nil)
+	if hidden.Code != http.StatusOK {
+		t.Fatalf("hidden wiki: %d %s", hidden.Code, hidden.Body)
 	}
-	if strings.Contains(staff.Body, "I was at the intersection") || strings.Contains(staff.Body, fileID) {
-		t.Fatalf("staff saw facts of a file the core hides from them: %s", staff.Body)
+	if strings.Contains(hidden.Body, "I was at the intersection") || strings.Contains(hidden.Body, fileID) {
+		t.Fatalf("viewer saw facts of a file the core hides: %s", hidden.Body)
 	}
-	if !strings.Contains(staff.Body, `"pages":[]`) {
-		t.Fatalf("staff saw wiki pages filing facts of a file the core hides from them: %s", staff.Body)
+	if !strings.Contains(hidden.Body, `"pages":[]`) {
+		t.Fatalf("viewer saw wiki pages filing facts of a file the core hides: %s", hidden.Body)
 	}
 }
 
@@ -216,42 +217,6 @@ func TestTrashedFile_neverBuiltHandled(t *testing.T) {
 	pending := k.Count(`SELECT COUNT(*) FROM core.module_deliveries d JOIN core.modules m ON m.id = d.module_id WHERE m.id = '` + matterwiki.ID + `' AND d.status = 'pending'`)
 	if pending != 0 {
 		t.Fatalf("core still retrying deliveries: %d", pending)
-	}
-}
-
-// The core now filters non-targeted file events at enqueue using the module's
-// service-principal visibility. Walled file identifiers must never reach the module.
-func TestEvent_walledFileNotQueued(t *testing.T) {
-	k := installed(t)
-	matter := k.Walled
-	fileID, versionID := k.uploadFile(coretest.Attorney, matter, "walled-event.txt", []byte(depositionMD))
-	k.SeedMarkdownRendition(k.Attorney, fileID, versionID, depositionMD)
-	_ = k.DeliverEvents()
-	if k.srv != nil {
-		k.srv.Wait()
-	}
-	db := k.ModuleDB(matterwiki.ID)
-	var recv int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM received_events WHERE record_id = $1`, fileID).Scan(&recv); err != nil {
-		t.Fatal(err)
-	}
-	if recv != 0 {
-		t.Fatalf("core delivered walled file identifiers: %d; log=%s", recv, k.logs.String())
-	}
-	if n := k.Count(`SELECT COUNT(*) FROM core.events WHERE record_type = 'file' AND record_id = $1`, fileID); n == 0 {
-		t.Fatal("fixture emitted no file events")
-	}
-	if n := k.Count(`SELECT COUNT(*) FROM core.module_deliveries d JOIN core.events e ON e.id = d.event_id WHERE d.module_id = $1 AND e.record_id = $2`, matterwiki.ID, fileID); n != 0 {
-		t.Fatalf("core queued %d walled file deliveries", n)
-	}
-	var builds int
-	_ = db.QueryRow(`SELECT COUNT(*) FROM documents_built WHERE file_id = $1`, fileID).Scan(&builds)
-	if builds != 0 {
-		t.Fatalf("walled file must not queue a build via service principal, got %d", builds)
-	}
-	pending := k.Count(`SELECT COUNT(*) FROM core.module_deliveries d JOIN core.modules m ON m.id = d.module_id WHERE m.id = '` + matterwiki.ID + `' AND d.status = 'pending'`)
-	if pending != 0 {
-		t.Fatalf("core still retrying walled deliveries: %d; log=%s", pending, k.logs.String())
 	}
 }
 

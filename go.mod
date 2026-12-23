@@ -3,7 +3,7 @@ module github.com/CharitonMedia/togavsu-matter-wiki
 go 1.27
 
 require (
-	github.com/CharitonMedia/togavsu v1.0.1-0.20261208025904-5c8791867e70
+	github.com/CharitonMedia/togavsu v1.0.1-rc.2.0.20261222221326-4e398bdf836e
 	github.com/jackc/pgx/v5 v5.13.0
 )
 

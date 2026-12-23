@@ -231,8 +231,14 @@ func TestRuns_attorneyOnlyFileFollowsCore(t *testing.T) {
 		t.Fatalf("attorney runs: %d %s", att.Code, att.Body)
 	}
 	staff := k.do(coretest.Staff, http.MethodGet, "/api/matters/"+w.Matter+"/runs", w.Matter, nil)
-	if staff.Code != http.StatusOK || strings.Contains(staff.Body, fileID) != k.coreShows(coretest.Staff, fileID) {
-		t.Fatalf("staff runs differ from what the core shows: %d %s", staff.Code, staff.Body)
+	if staff.Code != http.StatusOK || !strings.Contains(staff.Body, fileID) {
+		t.Fatalf("staff miss runs of a firm-only file: %d %s", staff.Code, staff.Body)
+	}
+	k.setHideFileGet(fileID)
+	defer k.setHideFileGet("")
+	hidden := k.do(coretest.Staff, http.MethodGet, "/api/matters/"+w.Matter+"/runs", w.Matter, nil)
+	if hidden.Code != http.StatusOK || strings.Contains(hidden.Body, fileID) {
+		t.Fatalf("viewer saw runs of a file the core hides: %d %s", hidden.Code, hidden.Body)
 	}
 }
 
@@ -291,21 +297,18 @@ func TestExport_staffAndAdmins(t *testing.T) {
 	}
 	for _, who := range []string{coretest.Attorney, coretest.Staff, coretest.Admin} {
 		exp := k.do(who, http.MethodPost, "/api/matters/"+w.Matter+"/export", w.Matter, nil)
-		if !k.coreLetsWriteAttorneyOnly(who, w.Matter) {
-			// The module lets every firm member export; only the core's own refusal to
-			// save an attorney-only file stops it.
-			if exp.Code == http.StatusCreated || exp.JSON["code"] == "not_allowed" {
-				t.Fatalf("%s export with the core refusing the file: %d %s", who, exp.Code, exp.Body)
-			}
-			continue
-		}
 		if exp.Code != http.StatusCreated || exp.JSON["attorney_only"] != true || exp.JSON["work_product"] != true {
 			t.Fatalf("%s export: %d %s", who, exp.Code, exp.Body)
 		}
 		id, _ := exp.JSON["file_id"].(string)
-		f := k.As(coretest.Attorney).Do("GET", "/api/v1/files/"+id, nil)
-		if f.Code != http.StatusOK || f.JSON["attorney_only"] != true {
-			t.Fatalf("%s export file: %d %s", who, f.Code, f.Body)
+		if id == "" {
+			t.Fatalf("%s export returned empty file_id: %s", who, exp.Body)
+		}
+		for _, reader := range []string{coretest.Attorney, coretest.Staff, coretest.Admin} {
+			f := k.As(reader).Do("GET", "/api/v1/files/"+id, nil)
+			if f.Code != http.StatusOK || f.JSON["attorney_only"] != true {
+				t.Fatalf("%s reading %s's export file: %d %s", reader, who, f.Code, f.Body)
+			}
 		}
 	}
 	// An accountant is not on the firm's side: when the core gives one a context token,

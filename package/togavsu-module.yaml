@@ -2,7 +2,7 @@
 # fact tied to its source page, declarant and (when discovery is installed) exhibit number.
 id: matter-wiki
 name: Matter wiki
-version: "1.0.1"
+version: "1.0.4"
 author: Chariton Media
 homepage: https://github.com/CharitonMedia/togavsu-matter-wiki
 license: Same as Togavsu
@@ -15,7 +15,7 @@ container:
 network: []
 permissions:
   - scope: matters:read
-    reason: Read the matter the wiki belongs to and keep walls out of every page and endpoint.
+    reason: Read the matter the wiki belongs to.
   - scope: files:read
     reason: List the matter's files, their versions and Markdown renditions for the build.
   - scope: files:write
@@ -28,6 +28,10 @@ permissions:
     reason: Run the four wiki passes (structure, assertions, reported speech, relevance) through createAiCall.
   - scope: settings:read
     reason: Read this module's settings for pass and export behaviour.
+  - scope: layouts:read
+    reason: Show each person's arrangement of the wiki screens.
+  - scope: layouts:write
+    reason: Save each person's changes to how the wiki screens are arranged.
   - scope: events:write
     required: false
     reason: Write wiki.document_built on the matter timeline when a document's wiki is built. Without it the wiki still builds.
@@ -66,6 +70,48 @@ matter_items:
     kind: action
     title: Export wiki
     path: /matter/export
+# Screens each firm user can arrange: move, hide, and save panels as setups. Panels are
+# listed in the order the screen draws them before anyone changes it.
+layout_pages:
+  - id: wiki
+    title: Wiki tab
+    panels:
+      - id: actions
+        title: Actions
+      - id: filters
+        title: Filters
+      - id: status
+        title: Build status
+      - id: pages
+        title: Wiki pages
+  - id: source
+    title: Source page
+    panels:
+      - id: text
+        title: Page text
+      - id: back
+        title: Back to the wiki
+  - id: rebuild
+    title: Rebuild from documents
+    panels:
+      - id: about
+        title: What this does
+      - id: form
+        title: Rebuild
+  - id: rebuild-one
+    title: Rebuild document
+    panels:
+      - id: about
+        title: What this does
+      - id: documents
+        title: Documents
+  - id: export
+    title: Export wiki
+    panels:
+      - id: about
+        title: What this does
+      - id: form
+        title: Export
 help:
   heading: Matter wiki
   pages:
@@ -92,6 +138,8 @@ help:
         - **Export** writes a work-product Markdown file on the matter, with privileged
           facts flagged. Attorneys, staff and admins can export. The file is firm only:
           attorneys, staff and admins see it, and clients don't.
+
+        Each person can arrange these screens. Click **Customize** to move or hide panels, and **Save as** to keep a setup.
 
         Every action is also a JSON endpoint for agents, with a context token the core
         issues. See the **Agent endpoints** page for the list of endpoints, the token
@@ -122,15 +170,23 @@ help:
         matters/{matter_id}/files/{file_id}/pages/{page} and matters/{matter_id}/runs.
         Actions: POST matters/{matter_id}/rebuild, matters/{matter_id}/files/{file_id}/rebuild
         and matters/{matter_id}/export.
+        Screen layouts: GET layouts/{page}, and POST layouts/{page}/panels/{panel}/{op},
+        layouts/{page}/setups, layouts/{page}/setups/{setup_id}/apply, /default, /rename
+        and /overwrite, layouts/{page}/reset and layouts/{page}/role-layout, and DELETE
+        layouts/{page}/setups/{setup_id}.
 
         To call them, post `{}` to `POST /api/v1/modules/matter-wiki/context-tokens` with a
         signed-in user's bearer token (scope `modules:read`), then send the returned `token`
         in the `X-Togavsu-Context-Token` header.
 
         - These steps are for a bot that signs in with a bearer token. The listed operations
-          answer 401 when the context token is missing or not valid; the OpenAPI document
-          and the `/m/matter-wiki/api/` index need none.
-        - The module acts only as that viewer can, so walls, roles and attorney-only rules
+          answer 401 when the context token is missing or not valid, and 502 when the core
+          can't be reached to check it; the OpenAPI document and the `/m/matter-wiki/api/`
+          index need none.
+        - The layout changes take an `Idempotency-Key` header, which goes on to the core, so a
+          retried call is made once. Saving or renaming a setup to a name the person already
+          uses answers 409 `conflict`.
+        - The module acts only as that viewer can, so roles and attorney-only rules
           come from the core and an endpoint answers what that viewer could read on screen.
         - `GET matters/{matter_id}/wiki` takes `declarant`, `file_id` and `min_score` filters.
           Without `min_score` it starts at zero, while the Wiki tab uses the firm's
@@ -149,6 +205,15 @@ help:
         - `POST matters/{matter_id}/export` is for attorneys, staff and admins and answers
           201 with `file_id`, `name`, `work_product` and `attorney_only`. The core's
           attorney_only flag means firm only: hidden from clients.
+        - The layouts calls read and change how the viewer's screens are arranged, the same
+          as the Customize buttons and the setup bar. `{page}` is one of `wiki`, `source`,
+          `rebuild`, `rebuild-one` and `export`; any other page answers 404. `{op}` is
+          `hide`, `show`, `up`, `down`, `side` or `main`, and the body may name the shown
+          panel to move past as `{"past": "status"}`. Save as takes `{"name", "default"}`,
+          rename takes `{"name"}`, reset may take `{"setup_id"}`, and role-layout takes
+          `{"role"}` and works only for admins. Each answers the arrangement after the
+          change: its panels in order, saved setups and Reset choices. A full set of saved
+          setups answers 409.
         - A refused or failed call answers with a Problem: a `code` and a `message`.
 # doc_tender.published is when Doc Tender's Markdown copy of a file exists; the other
 # file events usually arrive before it. All need only files:read or doc_tender:read.

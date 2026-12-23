@@ -3,6 +3,7 @@ package matterwiki
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"html/template"
 	"io"
 	"net/http"
@@ -32,6 +33,12 @@ func (s *Server) guard(adminOnly bool, h func(http.ResponseWriter, *http.Request
 		}
 		v, err := s.resolveViewer(r.Context(), tok)
 		if err != nil {
+			if !tokenRefused(err) {
+				// The core could not be reached or failed while checking the token:
+				// the caller's token may be fine, so this is an outage, not a sign-in.
+				writeJSON(w, http.StatusBadGateway, map[string]string{"code": "unavailable", "message": "could not reach the core to check the context token"})
+				return
+			}
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"code": "unauthorized", "message": "the context token is not valid"})
 			return
 		}
@@ -63,6 +70,14 @@ func contextToken(r *http.Request) string {
 // an admin. They all get the same work tools; only settings stay with admins.
 func firmMember(roles []string) bool {
 	return hasRole(roles, "attorney") || hasRole(roles, "staff") || hasRole(roles, "admin")
+}
+
+// tokenRefused says whether a context-token check failed because the core refused the
+// token (a 4xx answer), as opposed to a core that could not be reached or failed (a
+// transport error or a 5xx answer).
+func tokenRefused(err error) bool {
+	var ce *coreError
+	return errors.As(err, &ce) && ce.Status >= http.StatusBadRequest && ce.Status < http.StatusInternalServerError
 }
 
 func hasRole(roles []string, want string) bool {
@@ -108,6 +123,16 @@ func (s *Server) static(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) render(w http.ResponseWriter, title string, body template.HTML) {
+	s.renderPage(w, title, body, false)
+}
+
+// renderScreen draws a screen whose panels the viewer arranges; it links the core's
+// stylesheet, which styles the setup bar and Customize buttons.
+func (s *Server) renderScreen(w http.ResponseWriter, title string, body template.HTML) {
+	s.renderPage(w, title, body, true)
+}
+
+func (s *Server) renderPage(w http.ResponseWriter, title string, body template.HTML, screen bool) {
 	layout, err := pagesFS.ReadFile("pages/layout.html")
 	if err != nil {
 		http.Error(w, "layout", http.StatusInternalServerError)
@@ -119,7 +144,7 @@ func (s *Server) render(w http.ResponseWriter, title string, body template.HTML)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = t.Execute(w, map[string]any{"Title": title, "Body": body})
+	_ = t.Execute(w, map[string]any{"Title": title, "Body": body, "Screen": screen})
 }
 
 // pathParams are the {name} parts of a route's path.
@@ -148,6 +173,10 @@ func (s *Server) openapi(w http.ResponseWriter, _ *http.Request) {
 			params = append(params, map[string]any{"name": q.Name, "in": "query", "required": false, "description": q.About,
 				"schema": map[string]any{"type": "string"}})
 		}
+		if rt.Idempotent {
+			params = append(params, map[string]any{"name": idempotencyHeader, "in": "header", "required": false,
+				"description": "Makes the call safe to retry: the core makes a call with the same key once", "schema": map[string]any{"type": "string"}})
+		}
 		ok200 := "200"
 		if rt.Created {
 			ok200 = "201"
@@ -163,6 +192,14 @@ func (s *Server) openapi(w http.ResponseWriter, _ *http.Request) {
 		}
 		if len(params) > 0 {
 			op["parameters"] = params
+		}
+		if len(rt.Body) > 0 {
+			props := map[string]any{}
+			for _, f := range rt.Body {
+				props[f.Name] = map[string]any{"type": f.Type, "description": f.About}
+			}
+			op["requestBody"] = map[string]any{"required": false, "content": map[string]any{"application/json": map[string]any{
+				"schema": map[string]any{"type": "object", "properties": props}}}}
 		}
 		p[strings.ToLower(rt.Method)] = op
 	}

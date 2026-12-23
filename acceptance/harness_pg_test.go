@@ -263,38 +263,6 @@ func (k *kit) ctx(who, matter string) string {
 	return tok
 }
 
-// coreShows asks the core whether who can read the file. Who sees an attorney-only file
-// is the core's call (firm only: attorneys, staff and admins), so the module must show
-// exactly what the core shows.
-func (k *kit) coreShows(who, fileID string) bool {
-	k.t.Helper()
-	return k.As(who).Do("GET", "/api/v1/files/"+fileID, nil).Code == http.StatusOK
-}
-
-// coreLetsWriteAttorneyOnly asks the core whether who may put an attorney-only file on
-// the matter, the way export saves its file. A core that lets the whole firm work with
-// attorney-only files says yes for staff and admins too.
-func (k *kit) coreLetsWriteAttorneyOnly(who, matter string) bool {
-	k.t.Helper()
-	u := k.As(who)
-	data := []byte("probe")
-	up := u.Do("POST", "/api/v1/file-uploads", map[string]any{
-		"file_name": "probe.md", "matter_id": matter, "size_bytes": len(data), "media_type": "text/markdown",
-	})
-	if up.Code != http.StatusCreated {
-		return false
-	}
-	upID, _ := up.JSON["id"].(string)
-	if r := u.Raw("PUT", "/api/v1/file-uploads/"+upID, data, "Content-Type", "application/octet-stream",
-		"Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(data)-1, len(data))); r.Code != http.StatusOK {
-		return false
-	}
-	if r := u.Do("POST", "/api/v1/file-uploads/"+upID+"/complete", map[string]any{}); r.Code != http.StatusOK {
-		return false
-	}
-	return u.Do("POST", "/api/v1/files", map[string]any{"upload_id": upID, "attorney_only": true}).Code == http.StatusCreated
-}
-
 func at(path, tok string) string {
 	sep := "?"
 	if strings.Contains(path, "?") {

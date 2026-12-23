@@ -54,8 +54,8 @@ func (s *Server) handleEvent(ctx context.Context, ev EventPayload) (bool, error)
 		// doc_tender.published is the moment Doc Tender's Markdown copy of the file
 		// exists; file.created and file.version_created usually arrive before it.
 		if err := s.queueFile(ctx, tok, ev.RecordID, ev.MatterID); err != nil {
-			// Walled matters and files with no matter are not_found / refused for the
-			// service principal; acknowledge so the core does not retry forever.
+			// Files the service principal can't read and files with no matter are
+			// not_found / refused; acknowledge so the core does not retry forever.
 			if isStatus(err, http.StatusNotFound) || errors.Is(err, errNoMatter) || errors.Is(err, errOwnExport) {
 				if err := s.recordEvent(ctx, ev); err != nil {
 					return true, err

@@ -38,9 +38,9 @@ func TestFilesAPI_listsRebuildableDocuments(t *testing.T) {
 		t.Fatalf("attorney's list: %s", r.Body)
 	}
 
-	// Staff see the attorney-only document exactly when the core shows it to them.
+	// Staff see firm-only (attorney_only) documents like attorneys.
 	staff := k.do(coretest.Staff, http.MethodGet, "/api/matters/"+w.Matter+"/files", w.Matter, nil)
-	if staff.Code != http.StatusOK || strings.Contains(staff.Body, secret) != k.coreShows(coretest.Staff, secret) || !strings.Contains(staff.Body, fresh) {
+	if staff.Code != http.StatusOK || !strings.Contains(staff.Body, secret) || !strings.Contains(staff.Body, fresh) {
 		t.Fatalf("staff list: %d %s", staff.Code, staff.Body)
 	}
 
@@ -53,19 +53,15 @@ func TestFilesAPI_listsRebuildableDocuments(t *testing.T) {
 	}
 }
 
-func TestFilesAPI_wall(t *testing.T) {
+func TestFilesAPI_firmUsersSeeIt(t *testing.T) {
 	k := installed(t)
-	walled := k.Walled
-	fileID, _ := k.uploadFile(coretest.Attorney, walled, "walled-depo.txt", []byte(depositionMD))
-	if r := k.do(coretest.Attorney, http.MethodGet, "/api/matters/"+walled+"/files", walled, nil); r.Code != http.StatusOK || !strings.Contains(r.Body, fileID) {
-		t.Fatalf("attorney inside the wall: %d %s", r.Code, r.Body)
-	}
-	staffTok := k.ctx(coretest.Staff, k.Open)
+	matter := k.world().Matter
+	fileID, _ := k.uploadFile(coretest.Attorney, matter, "avery-deposition.txt", []byte(depositionMD))
+	staffTok := k.ctx(coretest.Staff, matter)
 	if staffTok == "" {
-		t.Fatal("staff could not get a context token for the open matter")
+		t.Fatal("staff could not get a context token for the matter")
 	}
-	r := k.Staff.Do("GET", at("/api/matters/"+walled+"/files", staffTok), nil)
-	if r.Code == http.StatusOK || strings.Contains(r.Body, fileID) {
-		t.Fatalf("staff outside the wall listed the walled matter: %d %s", r.Code, r.Body)
+	if r := k.Staff.Do("GET", at("/api/matters/"+matter+"/files", staffTok), nil); r.Code != http.StatusOK || !strings.Contains(r.Body, fileID) {
+		t.Fatalf("staff list of the attorney's upload: %d %s", r.Code, r.Body)
 	}
 }

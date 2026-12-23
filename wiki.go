@@ -3,7 +3,7 @@
 // page, declarant and (when discovery is installed) exhibit number.
 //
 // The module runs in its own container. It reaches core records only through the core
-// API with its scoped token and the viewer's context token, so walls, roles and
+// API with its scoped token and the viewer's context token, so roles and
 // attorney-only rules come from the core. It keeps its own rows in schema mod_matter_wiki.
 package matterwiki
 
@@ -24,7 +24,7 @@ import (
 const ID = "matter-wiki"
 
 // Version is the module version from the manifest.
-const Version = "1.0.1"
+const Version = "1.0.4"
 
 // Prefix is where the core serves the module's pages.
 const Prefix = "/m/" + ID
@@ -134,6 +134,7 @@ func (s *Server) Handler() http.Handler {
 	for _, rt := range s.routes() {
 		m.HandleFunc(rt.Method+" "+rt.Path, rt.handler)
 	}
+	m.HandleFunc("POST /layout/{action}", s.layoutForms())
 	m.HandleFunc("POST /events", s.events)
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") })
 	m.HandleFunc("GET /static/{name}", s.static)
