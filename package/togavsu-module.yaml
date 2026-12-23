@@ -2,7 +2,7 @@
 # fact tied to its source page, declarant and (when discovery is installed) exhibit number.
 id: matter-wiki
 name: Matter wiki
-version: "1.0.3"
+version: "1.0.4"
 author: Chariton Media
 homepage: https://github.com/CharitonMedia/togavsu-matter-wiki
 license: Same as Togavsu
@@ -19,7 +19,7 @@ permissions:
   - scope: files:read
     reason: List the matter's files, their versions and Markdown renditions for the build.
   - scope: files:write
-    reason: Write the attorney-only work-product export Markdown file onto the matter.
+    reason: Write the firm-only work-product export Markdown file onto the matter.
   - scope: doc_tender:read
     reason: Read Markdown renditions Doc Tender made of the matter's files.
   - scope: events:read
@@ -135,8 +135,9 @@ help:
         - See build status per document.
         - **Rebuild from documents** queues every file that has a Markdown copy; **Rebuild**
           on one document replaces only that document's facts and keeps the run history.
-        - **Export** writes an attorney-only work-product Markdown file on the matter, with
-          privileged facts flagged.
+        - **Export** writes a work-product Markdown file on the matter, with privileged
+          facts flagged. Attorneys, staff and admins can export. The file is firm only:
+          attorneys, staff and admins see it, and clients don't.
 
         Each person can arrange these screens. Click **Customize** to move or hide panels, and **Save as** to keep a setup.
 
@@ -201,8 +202,9 @@ help:
           answers 422, and a document already building answers `status: "already building"`.
           A document with no Markdown copy and nothing queued answers 200 without a build,
           so check the runs list to confirm a build.
-        - `POST matters/{matter_id}/export` is for attorneys only and answers 201 with
-          `file_id`, `name`, `work_product` and `attorney_only`.
+        - `POST matters/{matter_id}/export` is for attorneys, staff and admins and answers
+          201 with `file_id`, `name`, `work_product` and `attorney_only`. The core's
+          attorney_only flag means firm only: hidden from clients.
         - The layouts calls read and change how the viewer's screens are arranged, the same
           as the Customize buttons and the setup bar. `{page}` is one of `wiki`, `source`,
           `rebuild`, `rebuild-one` and `export`; any other page answers 404. `{op}` is

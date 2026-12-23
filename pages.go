@@ -75,7 +75,7 @@ func (s *Server) matterPage(w http.ResponseWriter, r *http.Request, v viewer) {
 			p.WriteString(`<form method="post" action="` + Prefix + `/api/matters/` + url.PathEscape(matterID) + `/rebuild">`)
 			p.WriteString(hidden)
 			p.WriteString(`<button type="submit">Rebuild from documents</button></form>`)
-			if hasRole(v.Roles, "attorney") {
+			if firmMember(v.Roles) {
 				p.WriteString(`<form method="post" action="` + Prefix + `/api/matters/` + url.PathEscape(matterID) + `/export">`)
 				p.WriteString(hidden)
 				p.WriteString(`<button type="submit">Export</button></form>`)
@@ -333,7 +333,7 @@ func postFields(r *http.Request, v viewer) string {
 var notices = map[string]string{
 	"rebuilt":  "The wiki was rebuilt from the documents.",
 	"building": "That document is already building; it rebuilds again from its newest copy when the build ends.",
-	"exported": "The export was saved on the matter as an attorney-only work-product file.",
+	"exported": "The export was saved on the matter as a firm-only work-product file. Clients don't see it.",
 }
 
 // formReturn says whether a request is a person's form post that should go back to the
@@ -449,10 +449,10 @@ func (s *Server) exportPage(w http.ResponseWriter, r *http.Request, v viewer) {
 	b.WriteString(`<h1>Export wiki</h1>`)
 	s.layout(r, v, "export").draw(&b, func(panel string) string {
 		if panel == "about" {
-			return `<p class="muted">Saves the wiki as a Markdown file on the matter, attorney-only and marked work product, with privileged facts flagged.</p>`
+			return `<p class="muted">Saves the wiki as a Markdown file on the matter, firm only and marked work product, with privileged facts flagged. Attorneys, staff and admins see it; clients don't.</p>`
 		}
-		if !hasRole(v.Roles, "attorney") {
-			return `<p class="muted">Export is for attorneys: it is attorney-only work product.</p>`
+		if !firmMember(v.Roles) {
+			return `<p class="muted">Export is for the firm's attorneys, staff and admins: it is firm-only work product.</p>`
 		}
 		return `<form method="post" action="` + Prefix + `/api/matters/` + url.PathEscape(matterID) + `/export">` + postFields(r, v) +
 			`<button type="submit">Export</button></form>`
@@ -733,9 +733,10 @@ func (s *Server) exportAPI(w http.ResponseWriter, r *http.Request, v viewer) {
 	if !s.requireMatter(w, r, v, matterID) {
 		return
 	}
-	// Attorney-only export (SPEC §14.3); admins are not included.
-	if !hasRole(v.Roles, "attorney") {
-		s.refuse(w, r, v, matterID, http.StatusForbidden, "not_allowed", "export is attorney-only")
+	// Attorneys, staff and admins export. The file is attorney-only in the core, which
+	// means firm only: hidden from clients, accountants and modules reading as themselves.
+	if !firmMember(v.Roles) {
+		s.refuse(w, r, v, matterID, http.StatusForbidden, "not_allowed", "export is for the firm's attorneys, staff and admins")
 		return
 	}
 	data, err := s.loadWiki(r.Context(), v.Token, matterID, "", "", zero)
@@ -749,7 +750,7 @@ func (s *Server) exportAPI(w http.ResponseWriter, r *http.Request, v viewer) {
 	}
 	var b strings.Builder
 	b.WriteString("# Matter wiki export\n\n")
-	b.WriteString("**Work product.** Attorney-only. Privileged facts are flagged.\n\n")
+	b.WriteString("**Work product.** Firm only. Privileged facts are flagged.\n\n")
 	for _, f := range data.Facts {
 		if f.Privileged {
 			b.WriteString("[privileged] ")
@@ -801,7 +802,7 @@ func (s *Server) runsAPI(w http.ResponseWriter, r *http.Request, v viewer) {
 	}
 	rows.Close()
 	// A run names its document; leave out the runs of documents this viewer can't read
-	// (an attorney-only file for staff), as the core decides.
+	// (an attorney-only file for a client), as the core decides.
 	readable := map[string]bool{}
 	items := []map[string]any{}
 	for _, x := range all {

@@ -28,7 +28,7 @@ func TestManifestShape(t *testing.T) {
 	}
 	m := string(files["togavsu-module.yaml"])
 	for _, want := range []string{
-		"id: matter-wiki\n", `version: "1.0.3"`, "author: Chariton Media", "license: Same as Togavsu",
+		"id: matter-wiki\n", `version: "1.0.4"`, "author: Chariton Media", "license: Same as Togavsu",
 		"price: Free", "scope: ai:use", "scope: doc_tender:read", "wiki_structure", "wiki_assertions",
 		"wiki_reported_speech", "wiki_relevance", "file.created", "file.version_created", "file.trashed",
 		"doc_tender.category_updated", "doc_tender.published", "views:discovery.exhibits:read", "views:discovery.privilege_log:read",

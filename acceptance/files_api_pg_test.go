@@ -38,9 +38,9 @@ func TestFilesAPI_listsRebuildableDocuments(t *testing.T) {
 		t.Fatalf("attorney's list: %s", r.Body)
 	}
 
-	// Staff do not see the attorney-only document.
+	// Staff see firm-only (attorney_only) documents like attorneys.
 	staff := k.do(coretest.Staff, http.MethodGet, "/api/matters/"+w.Matter+"/files", w.Matter, nil)
-	if staff.Code != http.StatusOK || strings.Contains(staff.Body, secret) || !strings.Contains(staff.Body, fresh) {
+	if staff.Code != http.StatusOK || !strings.Contains(staff.Body, secret) || !strings.Contains(staff.Body, fresh) {
 		t.Fatalf("staff list: %d %s", staff.Code, staff.Body)
 	}
 

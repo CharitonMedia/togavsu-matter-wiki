@@ -290,13 +290,12 @@ func TestMOD_WIK_06_exportWorkProduct(t *testing.T) {
 	if !strings.Contains(dl.Body, "[privileged]") {
 		t.Fatalf("export missing [privileged] flags: %s", dl.Body)
 	}
-	denied := k.do(coretest.Staff, http.MethodPost, "/api/matters/"+w.Matter+"/export", w.Matter, nil)
-	if denied.Code != http.StatusForbidden {
-		t.Fatalf("staff export: %d %s", denied.Code, denied.Body)
-	}
-	adminDenied := k.do(coretest.Admin, http.MethodPost, "/api/matters/"+w.Matter+"/export", w.Matter, nil)
-	if adminDenied.Code != http.StatusForbidden {
-		t.Fatalf("admin export should be refused: %d %s", adminDenied.Code, adminDenied.Body)
+	// Staff and admins export like attorneys (TestExport_staffAndAdmins).
+	for _, who := range []string{coretest.Staff, coretest.Admin} {
+		r := k.do(who, http.MethodPost, "/api/matters/"+w.Matter+"/export", w.Matter, nil)
+		if r.Code != http.StatusCreated || r.JSON["attorney_only"] != true || r.JSON["work_product"] != true {
+			t.Fatalf("%s export: %d %s", who, r.Code, r.Body)
+		}
 	}
 	var priv int
 	if err := k.ModuleDB(matterwiki.ID).QueryRow(`SELECT COUNT(*) FROM facts WHERE file_id = $1 AND privileged`, fileID).Scan(&priv); err != nil {

@@ -216,8 +216,9 @@ func TestFacts_withoutSourceLeftOut(t *testing.T) {
 	}
 }
 
-// Run history names its document, so staff don't see the runs of an attorney-only file.
-func TestRuns_attorneyOnlyFileHiddenFromStaff(t *testing.T) {
+// Run history names its document, so it lists an attorney-only file's runs exactly when
+// the core shows that file to the viewer.
+func TestRuns_attorneyOnlyFileFollowsCore(t *testing.T) {
 	k := installed(t)
 	w := k.world()
 	fileID, versionID := k.uploadAttorneyOnlyFile(coretest.Attorney, w.Matter, "secret-depo.txt", []byte(depositionMD))
@@ -230,8 +231,14 @@ func TestRuns_attorneyOnlyFileHiddenFromStaff(t *testing.T) {
 		t.Fatalf("attorney runs: %d %s", att.Code, att.Body)
 	}
 	staff := k.do(coretest.Staff, http.MethodGet, "/api/matters/"+w.Matter+"/runs", w.Matter, nil)
-	if staff.Code != http.StatusOK || strings.Contains(staff.Body, fileID) {
-		t.Fatalf("staff saw an attorney-only file's runs: %d %s", staff.Code, staff.Body)
+	if staff.Code != http.StatusOK || !strings.Contains(staff.Body, fileID) {
+		t.Fatalf("staff miss runs of a firm-only file: %d %s", staff.Code, staff.Body)
+	}
+	k.setHideFileGet(fileID)
+	defer k.setHideFileGet("")
+	hidden := k.do(coretest.Staff, http.MethodGet, "/api/matters/"+w.Matter+"/runs", w.Matter, nil)
+	if hidden.Code != http.StatusOK || strings.Contains(hidden.Body, fileID) {
+		t.Fatalf("viewer saw runs of a file the core hides: %d %s", hidden.Code, hidden.Body)
 	}
 }
 
@@ -275,5 +282,50 @@ func TestExport_neverBuiltFrom(t *testing.T) {
 	}
 	if n != 0 {
 		t.Fatalf("the wiki built %d facts from its own export", n)
+	}
+}
+
+// Attorneys, staff and admins all export. The file is attorney-only in the core, which
+// means firm only.
+func TestExport_staffAndAdmins(t *testing.T) {
+	k := installed(t)
+	w := k.world()
+	fileID, versionID := k.uploadFile(coretest.Attorney, w.Matter, "avery-deposition.txt", []byte(depositionMD))
+	k.SeedMarkdownRendition(k.Attorney, fileID, versionID, depositionMD)
+	if r := k.do(coretest.Attorney, http.MethodPost, "/api/matters/"+w.Matter+"/files/"+fileID+"/rebuild", w.Matter, nil); r.Code != http.StatusOK {
+		t.Fatalf("rebuild: %d %s", r.Code, r.Body)
+	}
+	for _, who := range []string{coretest.Attorney, coretest.Staff, coretest.Admin} {
+		exp := k.do(who, http.MethodPost, "/api/matters/"+w.Matter+"/export", w.Matter, nil)
+		if exp.Code != http.StatusCreated || exp.JSON["attorney_only"] != true || exp.JSON["work_product"] != true {
+			t.Fatalf("%s export: %d %s", who, exp.Code, exp.Body)
+		}
+		id, _ := exp.JSON["file_id"].(string)
+		if id == "" {
+			t.Fatalf("%s export returned empty file_id: %s", who, exp.Body)
+		}
+		for _, reader := range []string{coretest.Attorney, coretest.Staff, coretest.Admin} {
+			f := k.As(reader).Do("GET", "/api/v1/files/"+id, nil)
+			if f.Code != http.StatusOK || f.JSON["attorney_only"] != true {
+				t.Fatalf("%s reading %s's export file: %d %s", reader, who, f.Code, f.Body)
+			}
+		}
+	}
+	// An accountant is not on the firm's side: when the core gives one a context token,
+	// export still refuses and writes nothing.
+	if tok := k.ctx(coretest.Accountant, w.Matter); tok != "" {
+		u := k.As(coretest.Accountant)
+		r := u.Do(http.MethodPost, "/m/"+matterwiki.ID+"/api/matters/"+w.Matter+"/export", nil, coretest.ContextHeader, tok, "X-CSRF-Token", k.frameCSRF(u))
+		if r.Code == http.StatusCreated {
+			t.Fatalf("accountant exported: %d %s", r.Code, r.Body)
+		}
+	}
+	// No token, or a forged one, is refused.
+	csrf := k.frameCSRF(k.Staff)
+	if r := k.Staff.Do(http.MethodPost, "/m/"+matterwiki.ID+"/api/matters/"+w.Matter+"/export", nil, "X-CSRF-Token", csrf); r.Code != http.StatusUnauthorized {
+		t.Fatalf("export with no token: %d %s", r.Code, r.Body)
+	}
+	if r := k.Staff.Do(http.MethodPost, "/m/"+matterwiki.ID+"/api/matters/"+w.Matter+"/export", nil, coretest.ContextHeader, "forged", "X-CSRF-Token", csrf); r.Code != http.StatusUnauthorized {
+		t.Fatalf("export with a forged token: %d %s", r.Code, r.Body)
 	}
 }

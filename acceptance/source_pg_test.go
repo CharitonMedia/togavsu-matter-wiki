@@ -67,9 +67,17 @@ func TestSource_attorneyOnly(t *testing.T) {
 	if r := k.do(coretest.Attorney, http.MethodPost, "/api/matters/"+w.Matter+"/files/"+fileID+"/rebuild", w.Matter, nil); r.Code != http.StatusOK {
 		t.Fatalf("rebuild: %d %s", r.Code, r.Body)
 	}
-	if r := k.do(coretest.Staff, http.MethodGet, "/api/matters/"+w.Matter+"/files/"+fileID+"/pages/1", w.Matter, nil); r.Code != http.StatusNotFound || strings.Contains(r.Body, "intersection") {
-		t.Fatalf("staff read an attorney-only source: %d %s", r.Code, r.Body)
+	// Staff read firm-only (attorney-only) sources like attorneys; when the core hides a
+	// file from a viewer, the module refuses the source page with 404.
+	if r := k.do(coretest.Staff, http.MethodGet, "/api/matters/"+w.Matter+"/files/"+fileID+"/pages/1", w.Matter, nil); r.Code != http.StatusOK || !strings.Contains(r.Body, "intersection") {
+		t.Fatalf("staff can't read a firm-only source: %d %s", r.Code, r.Body)
 	}
+	k.setHideFileGet(fileID)
+	if r := k.do(coretest.Staff, http.MethodGet, "/api/matters/"+w.Matter+"/files/"+fileID+"/pages/1", w.Matter, nil); r.Code != http.StatusNotFound || strings.Contains(r.Body, "intersection") {
+		k.setHideFileGet("")
+		t.Fatalf("viewer read a source the core hides: %d %s", r.Code, r.Body)
+	}
+	k.setHideFileGet("")
 	open, ov := k.uploadFile(coretest.Attorney, w.Matter, "avery-deposition.txt", []byte(depositionMD))
 	k.SeedMarkdownRendition(k.Attorney, open, ov, depositionMD)
 	if r := k.do(coretest.Attorney, http.MethodPost, "/api/matters/"+w.Matter+"/files/"+open+"/rebuild", w.Matter, nil); r.Code != http.StatusOK {
