@@ -256,7 +256,7 @@ func TestMOD_WIK_06_exportWorkProduct(t *testing.T) {
 	w := k.world()
 	fileID, versionID := k.uploadFile(coretest.Attorney, w.Matter, "avery-deposition.txt", []byte(depositionMD))
 	k.SeedMarkdownRendition(k.Attorney, fileID, versionID, depositionMD)
-	k.setPrivilege(fileID, true)
+	k.logPrivilege("e1", w.Matter, fileID, "")
 	if r := k.do(coretest.Attorney, http.MethodPost, "/api/matters/"+w.Matter+"/files/"+fileID+"/rebuild", w.Matter, nil); r.Code != http.StatusOK {
 		t.Fatalf("rebuild: %d %s", r.Code, r.Body)
 	}
@@ -296,13 +296,6 @@ func TestMOD_WIK_06_exportWorkProduct(t *testing.T) {
 		if r.Code != http.StatusCreated || r.JSON["attorney_only"] != true || r.JSON["work_product"] != true {
 			t.Fatalf("%s export: %d %s", who, r.Code, r.Body)
 		}
-	}
-	var priv int
-	if err := k.ModuleDB(matterwiki.ID).QueryRow(`SELECT COUNT(*) FROM facts WHERE file_id = $1 AND privileged`, fileID).Scan(&priv); err != nil {
-		t.Fatal(err)
-	}
-	if priv < 1 {
-		t.Fatal("expected privileged facts from discovery privilege view")
 	}
 }
 

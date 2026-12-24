@@ -363,7 +363,6 @@ ON CONFLICT (matter_id, slug) DO UPDATE SET title = EXCLUDED.title`, pageID, mat
 		Text string
 	}
 	var stored []factRef
-	privSet, _ := s.privilegeForFile(ctx, tok, fileID)
 
 	// Every fact needs its declarant, its text and a page the document has; a fact the
 	// passes returned without them could not show its source, so it is left out and the
@@ -376,9 +375,8 @@ ON CONFLICT (matter_id, slug) DO UPDATE SET title = EXCLUDED.title`, pageID, mat
 		}
 		kind := "assertion"
 		id := s.id()
-		priv := privSet
-		if _, err := tx.ExecContext(ctx, `INSERT INTO facts (id, file_id, matter_id, page, declarant, text, kind, privileged, created_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, id, fileID, matterID, a.Page, a.Declarant, a.Text, kind, priv, s.now()); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO facts (id, file_id, matter_id, page, declarant, text, kind, created_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, id, fileID, matterID, a.Page, a.Declarant, a.Text, kind, s.now()); err != nil {
 			return s.failRun(ctx, runID, fileID, err)
 		}
 		stored = append(stored, factRef{ID: id, Text: a.Text})
@@ -394,17 +392,16 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, id, fileID, matterID, a.Page, a.Declarant,
 		}
 		reportID := s.id()
 		reportedID := s.id()
-		priv := privSet
 		reportedBy := pair.ReportedBy
 		if reportedBy == "" {
 			reportedBy = pair.Declarant
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO facts (id, file_id, matter_id, page, declarant, text, kind, privileged, created_at)
-VALUES ($1,$2,$3,$4,$5,$6,'report',$7,$8)`, reportID, fileID, matterID, pair.Page, pair.Declarant, pair.ReportText, priv, s.now()); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO facts (id, file_id, matter_id, page, declarant, text, kind, created_at)
+VALUES ($1,$2,$3,$4,$5,$6,'report',$7)`, reportID, fileID, matterID, pair.Page, pair.Declarant, pair.ReportText, s.now()); err != nil {
 			return s.failRun(ctx, runID, fileID, err)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO facts (id, file_id, matter_id, page, declarant, text, kind, privileged, created_at)
-VALUES ($1,$2,$3,$4,$5,$6,'reported',$7,$8)`, reportedID, fileID, matterID, pair.Page, reportedBy, pair.ReportedText, priv, s.now()); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO facts (id, file_id, matter_id, page, declarant, text, kind, created_at)
+VALUES ($1,$2,$3,$4,$5,$6,'reported',$7)`, reportedID, fileID, matterID, pair.Page, reportedBy, pair.ReportedText, s.now()); err != nil {
 			return s.failRun(ctx, runID, fileID, err)
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO derivations (id, from_fact_id, to_fact_id, kind) VALUES ($1,$2,$3,'reported_speech')`,
@@ -678,29 +675,6 @@ ON CONFLICT (matter_id, slug) DO UPDATE SET title = EXCLUDED.title`, pageID, mat
 	_ = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(position), -1) + 1 FROM page_facts WHERE page_id = $1`, id).Scan(&pos)
 	_, err := tx.ExecContext(ctx, `INSERT INTO page_facts (page_id, fact_id, position) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, id, factID, pos)
 	return err
-}
-
-func (s *Server) privilegeForFile(ctx context.Context, tok, fileID string) (bool, error) {
-	f, err := s.getFile(ctx, tok, fileID)
-	if err != nil {
-		return false, err
-	}
-	if f.AttorneyOnly {
-		return true, nil
-	}
-	rows, err := s.readView(ctx, tok, "discovery", "privilege_log", fileID)
-	if err != nil || len(rows) == zero {
-		return false, err
-	}
-	for _, r := range rows {
-		if v, ok := r["privileged"].(bool); ok && v {
-			return true, nil
-		}
-		if fmt.Sprint(r["privileged"]) == "true" || fmt.Sprint(r["privileged"]) == "1" {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 func (s *Server) exhibitNumber(ctx context.Context, tok, fileID string) string {

@@ -153,19 +153,19 @@ func (s *Server) listMatterFiles(ctx context.Context, tok, matterID string) ([]c
 			q.Set("cursor", cursor)
 		}
 		var out struct {
-			Data       []coreFile `json:"data"`
-			Pagination struct {
+			Data []coreFile `json:"data"`
+			Page struct {
 				NextCursor *string `json:"next_cursor"`
-			} `json:"pagination"`
+			} `json:"page"`
 		}
 		if err := s.call(ctx, http.MethodGet, "/api/v1/files?"+q.Encode(), tok, nil, &out); err != nil {
 			return nil, err
 		}
 		all = append(all, out.Data...)
-		if out.Pagination.NextCursor == nil || *out.Pagination.NextCursor == "" {
+		if out.Page.NextCursor == nil || *out.Page.NextCursor == "" {
 			break
 		}
-		cursor = *out.Pagination.NextCursor
+		cursor = *out.Page.NextCursor
 	}
 	return all, nil
 }
@@ -197,25 +197,30 @@ func (s *Server) createEvent(ctx context.Context, tok, action, matterID, summary
 	}, nil)
 }
 
-func (s *Server) moduleSetting(ctx context.Context, tok, key string) (string, error) {
-	var out struct {
-		Value any `json:"value"`
+// settingDefaults are the manifest's defaults, used when the settings can't be read.
+var settingDefaults = map[string]string{
+	"relevance_min_score":    "0",
+	"export_filename_suffix": "-wiki-work-product",
+}
+
+// moduleSetting reads one of the firm's settings for this module, as the module itself.
+// The core fills in manifest defaults. When the read fails it is logged and the default
+// is used.
+func (s *Server) moduleSetting(ctx context.Context, key string) string {
+	var rows []struct {
+		Key   string `json:"key"`
+		Value string `json:"value"`
 	}
-	err := s.call(ctx, http.MethodGet, "/api/v1/modules/"+ID+"/settings/"+url.PathEscape(key), tok, nil, &out)
-	if err != nil {
-		return "", err
+	if err := s.call(ctx, http.MethodGet, "/api/v1/modules/"+ID+"/settings", "", nil, &rows); err != nil {
+		s.c.Log.Printf("matter-wiki: setting %s: using the default: %v", key, err)
+		return settingDefaults[key]
 	}
-	switch v := out.Value.(type) {
-	case string:
-		return v, nil
-	case float64:
-		return strconv.FormatInt(int64(v), ten), nil
-	case bool:
-		return strconv.FormatBool(v), nil
-	default:
-		b, _ := json.Marshal(v)
-		return string(b), nil
+	for _, r := range rows {
+		if r.Key == key {
+			return r.Value
+		}
 	}
+	return settingDefaults[key]
 }
 
 type viewRow map[string]any
@@ -233,6 +238,37 @@ func (s *Server) readView(ctx context.Context, tok, module, view, recordID strin
 		return nil, err
 	}
 	return out.Data, nil
+}
+
+// errPrivilegeLog means discovery's privilege log is there but could not be read, so
+// nobody can say which facts are privileged.
+var errPrivilegeLog = errors.New("the privilege log could not be read")
+
+// privilegedFiles reads discovery's privilege log for the matter as the viewer and returns
+// the files it names. available is false when discovery isn't installed, is turned off, or
+// its view permission wasn't approved. Any other failure is errPrivilegeLog. An entry
+// about a question names no file.
+func (s *Server) privilegedFiles(ctx context.Context, tok, matterID string) (files map[string]bool, available bool, err error) {
+	var out struct {
+		Data []struct {
+			FileID string `json:"file_id"`
+		} `json:"data"`
+	}
+	q := url.Values{"record_id": {matterID}}
+	err = s.call(ctx, http.MethodGet, "/api/v1/modules/discovery/views/privilege_log?"+q.Encode(), tok, nil, &out)
+	if isStatus(err, http.StatusForbidden) || isStatus(err, http.StatusNotFound) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("%w: %w", errPrivilegeLog, err)
+	}
+	files = map[string]bool{}
+	for _, r := range out.Data {
+		if r.FileID != "" {
+			files[r.FileID] = true
+		}
+	}
+	return files, true, nil
 }
 
 // publishMarkdown uploads bytes and publishes an attorney-only file on the matter.
