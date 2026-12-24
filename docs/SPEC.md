@@ -37,7 +37,7 @@ These are Patrick's recorded decisions, carried as written:
 - **New and changed files** with a Markdown rendition queue for the build, read as service calls (CORE-30).
 - **Passes,** each its own AI task through createAiCall: wiki.structure (sections and pages of the document), wiki.assertions (assertions with declarant and page), wiki.reported_speech (splits reported speech and records the derivation), wiki.relevance (the overlay). Each pass takes one document per session with the document first and unchanged.
 - **Citations** read exhibit numbers from discovery's published exhibits view when discovery is installed.
-- **Privilege** comes from discovery's privilege view when present and from the file's attorney-only status, and sets the output flag on export.
+- **Privilege** comes from discovery's privilege view when present and from the file's attorney-only status. The flag is worked out each time the wiki is read, on the tab, in the API and on export, so a change to either shows without a rebuild.
 - **Rebuilding a document** replaces only that document's facts, and keeps the run history.
 
 ### 14.5 Data, permissions and settings

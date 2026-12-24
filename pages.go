@@ -50,9 +50,7 @@ func (s *Server) matterPage(w http.ResponseWriter, r *http.Request, v viewer) {
 	fileFilter := r.URL.Query().Get("file_id")
 	minScore, _ := strconv.Atoi(r.URL.Query().Get("min_score"))
 	if r.URL.Query().Get("min_score") == "" {
-		if raw, err := s.moduleSetting(r.Context(), v.Token, "relevance_min_score"); err == nil {
-			minScore, _ = strconv.Atoi(raw)
-		}
+		minScore, _ = strconv.Atoi(s.moduleSetting(r.Context(), "relevance_min_score"))
 	}
 	data, err := s.loadWiki(r.Context(), v.Token, matterID, decl, fileFilter, minScore)
 	if err != nil {
@@ -494,12 +492,24 @@ type wikiData struct {
 	Documents []wikiDoc  `json:"documents"`
 	Pages     []wikiPage `json:"pages"`
 	Facts     []wikiFact `json:"facts"`
+
+	// privilegeLogRead is false when discovery's privilege log was not available, so only
+	// facts from firm-only files are flagged.
+	privilegeLogRead bool
 }
 
+// loadWiki reads the matter's wiki for a viewer. A fact is privileged when its file is
+// attorney-only or on discovery's privilege log now, so a change to either shows at once.
 func (s *Server) loadWiki(ctx context.Context, tok, matterID, declarant, fileID string, minScore int) (wikiData, error) {
 	out := wikiData{MatterID: matterID}
+	privileged, logRead, err := s.privilegedFiles(ctx, tok, matterID)
+	if err != nil {
+		return out, err
+	}
+	out.privilegeLogRead = logRead
 	names := map[string]string{}
 	exhibits := map[string]string{}
+	attorneyOnly := map[string]bool{}
 	readable := map[string]bool{}
 	rows, err := s.c.DB.QueryContext(ctx, `SELECT file_id, state, error FROM documents_built WHERE matter_id = $1 ORDER BY updated_at DESC`, matterID)
 	if err != nil {
@@ -515,6 +525,7 @@ func (s *Server) loadWiki(ctx context.Context, tok, matterID, declarant, fileID 
 			d.Name = f.Name
 			d.Exhibit = s.exhibitNumber(ctx, tok, d.FileID)
 			names[d.FileID], exhibits[d.FileID], readable[d.FileID] = d.Name, d.Exhibit, true
+			attorneyOnly[d.FileID] = f.AttorneyOnly
 			out.Documents = append(out.Documents, d)
 		} else {
 			// Drop documents whose file the viewer cannot read (core decides).
@@ -525,7 +536,7 @@ func (s *Server) loadWiki(ctx context.Context, tok, matterID, declarant, fileID 
 		return out, err
 	}
 
-	q := `SELECT f.id, f.file_id, f.page, f.declarant, f.text, f.kind, f.privileged, o.score
+	q := `SELECT f.id, f.file_id, f.page, f.declarant, f.text, f.kind, o.score
 FROM facts f LEFT JOIN overlays o ON o.fact_id = f.id AND o.kind = 'relevance'
 WHERE f.matter_id = $1`
 	args := []any{matterID}
@@ -549,7 +560,7 @@ WHERE f.matter_id = $1`
 	for frows.Next() {
 		var f wikiFact
 		var score sqlNullInt
-		if err := frows.Scan(&f.ID, &f.FileID, &f.Page, &f.Declarant, &f.Text, &f.Kind, &f.Privileged, &score); err != nil {
+		if err := frows.Scan(&f.ID, &f.FileID, &f.Page, &f.Declarant, &f.Text, &f.Kind, &score); err != nil {
 			return out, err
 		}
 		if score.Valid {
@@ -566,6 +577,7 @@ WHERE f.matter_id = $1`
 			if cf, err := s.getFile(ctx, tok, f.FileID); err == nil {
 				readable[f.FileID] = true
 				names[f.FileID] = cf.Name
+				attorneyOnly[f.FileID] = cf.AttorneyOnly
 				exhibits[f.FileID] = s.exhibitNumber(ctx, tok, f.FileID)
 				ok = true
 			} else {
@@ -578,6 +590,7 @@ WHERE f.matter_id = $1`
 		}
 		f.FileName = names[f.FileID]
 		f.Exhibit = exhibits[f.FileID]
+		f.Privileged = attorneyOnly[f.FileID] || privileged[f.FileID]
 		out.Facts = append(out.Facts, f)
 	}
 	if err := frows.Err(); err != nil {
@@ -740,17 +753,26 @@ func (s *Server) exportAPI(w http.ResponseWriter, r *http.Request, v viewer) {
 		return
 	}
 	data, err := s.loadWiki(r.Context(), v.Token, matterID, "", "", zero)
+	if errors.Is(err, errPrivilegeLog) {
+		s.c.Log.Printf("matter-wiki: export refused: %v", err)
+		s.refuse(w, r, v, matterID, http.StatusBadGateway, "unavailable", "The privilege log could not be read, so nothing was exported. Try again.")
+		return
+	}
 	if err != nil {
 		s.refuse(w, r, v, matterID, http.StatusInternalServerError, "internal", "could not load wiki")
 		return
 	}
-	suffix, _ := s.moduleSetting(r.Context(), v.Token, "export_filename_suffix")
+	suffix := s.moduleSetting(r.Context(), "export_filename_suffix")
 	if suffix == "" {
-		suffix = "-wiki-work-product"
+		suffix = settingDefaults["export_filename_suffix"]
+	}
+	flagged := "Privileged facts are flagged."
+	if !data.privilegeLogRead {
+		flagged = "Discovery's privilege log was not available. Only facts from firm-only files are flagged."
 	}
 	var b strings.Builder
 	b.WriteString("# Matter wiki export\n\n")
-	b.WriteString("**Work product.** Firm only. Privileged facts are flagged.\n\n")
+	b.WriteString("**Work product.** Firm only. " + flagged + "\n\n")
 	for _, f := range data.Facts {
 		if f.Privileged {
 			b.WriteString("[privileged] ")

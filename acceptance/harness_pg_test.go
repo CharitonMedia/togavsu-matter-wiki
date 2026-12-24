@@ -35,7 +35,10 @@ type kit struct {
 	aiHold  <-chan struct{} // when set, each AI reply waits until the channel is closed
 	// hideFileGet, when set, makes the module's core client answer 404 for GET /api/v1/files/{id}.
 	hideFileGet string
-	hideMu      sync.Mutex
+	// failGet, when set, makes the module's core client answer 500 for GETs whose path ends
+	// with it.
+	failGet string
+	hideMu  sync.Mutex
 }
 
 type syncBuffer struct {
@@ -274,8 +277,16 @@ func at(path, tok string) string {
 func (k *kit) moduleHTTP() *http.Client {
 	return &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		k.hideMu.Lock()
-		hide := k.hideFileGet
+		hide, fail := k.hideFileGet, k.failGet
 		k.hideMu.Unlock()
+		if fail != "" && req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, fail) {
+			return &http.Response{
+				StatusCode: http.StatusInternalServerError,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(`{"code":"internal","detail":"synthetic failure"}`)),
+				Request:    req,
+			}, nil
+		}
 		if hide != "" && req.Method == http.MethodGet && req.URL.Path == "/api/v1/files/"+hide {
 			return &http.Response{
 				StatusCode: http.StatusNotFound,
@@ -295,6 +306,12 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 func (k *kit) setHideFileGet(fileID string) {
 	k.hideMu.Lock()
 	k.hideFileGet = fileID
+	k.hideMu.Unlock()
+}
+
+func (k *kit) setFailGet(suffix string) {
+	k.hideMu.Lock()
+	k.failGet = suffix
 	k.hideMu.Unlock()
 }
 
