@@ -191,6 +191,8 @@ help:
         - `GET matters/{matter_id}/wiki` takes `declarant`, `file_id` and `min_score` filters.
           Without `min_score` it starts at zero, while the Wiki tab uses the firm's
           relevance_min_score setting, so pass `min_score` to match the tab.
+          `documents_not_loaded` counts documents left out because reading them failed; when
+          it isn't 0, facts are missing, so try again.
         - `GET matters/{matter_id}/files` lists the matter's documents the core shows the
           viewer, each with its build state. Wiki exports and files with no Markdown copy
           are listed too.

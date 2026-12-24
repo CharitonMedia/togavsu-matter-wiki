@@ -65,6 +65,9 @@ func (s *Server) matterPage(w http.ResponseWriter, r *http.Request, v viewer) {
 	if notice := r.URL.Query().Get("notice"); notices[notice] != "" {
 		b.WriteString(`<p class="notice">` + html.EscapeString(notices[notice]) + `</p>`)
 	}
+	if data.NotLoaded > zero {
+		b.WriteString(`<p class="err" role="alert">Some documents couldn't be loaded, so their facts are missing here. Reload the page to try again.</p>`)
+	}
 	s.layout(r, v, "wiki").draw(&b, func(panel string) string {
 		var p strings.Builder
 		switch panel {
@@ -493,6 +496,10 @@ type wikiData struct {
 	Pages     []wikiPage `json:"pages"`
 	Facts     []wikiFact `json:"facts"`
 
+	// NotLoaded counts the documents left out because reading them failed, not because the
+	// viewer can't read them.
+	NotLoaded int `json:"documents_not_loaded"`
+
 	// privilegeLogRead is false when discovery's privilege log was not available, so only
 	// facts from firm-only files are flagged.
 	privilegeLogRead bool
@@ -530,6 +537,7 @@ func (s *Server) loadWiki(ctx context.Context, tok, matterID, declarant, fileID 
 		} else {
 			// Drop documents whose file the viewer cannot read (core decides).
 			readable[d.FileID] = false
+			s.noteNotLoaded(&out, d.FileID, err)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -583,6 +591,7 @@ WHERE f.matter_id = $1`
 			} else {
 				readable[f.FileID] = false
 				ok = false
+				s.noteNotLoaded(&out, f.FileID, err)
 			}
 		}
 		if !ok {
@@ -598,6 +607,16 @@ WHERE f.matter_id = $1`
 	}
 	frows.Close()
 	return out, s.loadPages(ctx, &out)
+}
+
+// noteNotLoaded counts a document whose read failed. The core answers 403 or 404 for a
+// file the viewer can't read; anything else is a failure that the wiki must not hide.
+func (s *Server) noteNotLoaded(out *wikiData, fileID string, err error) {
+	if isStatus(err, http.StatusForbidden) || isStatus(err, http.StatusNotFound) {
+		return
+	}
+	out.NotLoaded++
+	s.c.Log.Printf("matter-wiki: document %s could not be loaded: %v", fileID, err)
 }
 
 // loadPages files the listed facts under their wiki pages. A page with none of the
@@ -760,6 +779,10 @@ func (s *Server) exportAPI(w http.ResponseWriter, r *http.Request, v viewer) {
 	}
 	if err != nil {
 		s.refuse(w, r, v, matterID, http.StatusInternalServerError, "internal", "could not load wiki")
+		return
+	}
+	if data.NotLoaded > zero {
+		s.refuse(w, r, v, matterID, http.StatusBadGateway, "unavailable", "Some documents could not be loaded, so nothing was exported. Try again.")
 		return
 	}
 	suffix := s.moduleSetting(r.Context(), "export_filename_suffix")

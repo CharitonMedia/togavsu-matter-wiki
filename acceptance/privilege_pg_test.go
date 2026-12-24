@@ -207,7 +207,7 @@ func TestPrivilege_logErrorRefusesExport(t *testing.T) {
 	k.buildDoc(w.Matter, "avery-deposition.txt", false)
 	files := func() int { return k.Count(`SELECT COUNT(*) FROM core.files WHERE matter_id = $1`, w.Matter) }
 	before := files()
-	k.setFailGet(privilegeView)
+	k.setFailGet(privilegeView, http.StatusInternalServerError)
 	r := k.do(coretest.Attorney, http.MethodPost, "/api/matters/"+w.Matter+"/export", w.Matter, nil)
 	if r.Code != http.StatusBadGateway || r.JSON["message"] != "The privilege log could not be read, so nothing was exported. Try again." {
 		t.Fatalf("export with a failing log: %d %s", r.Code, r.Body)
@@ -215,7 +215,7 @@ func TestPrivilege_logErrorRefusesExport(t *testing.T) {
 	if n := files(); n != before {
 		t.Fatalf("a refused export left %d files, want %d", n, before)
 	}
-	k.setFailGet("")
+	k.setFailGet("", 0)
 	k.export(w.Matter)
 }
 
@@ -247,7 +247,7 @@ func TestSettings_scoreAndSuffix(t *testing.T) {
 	if name, _ := k.export(w.Matter); name != "matter-firm-notes.md" {
 		t.Fatalf("export name with the suffix changed: %q", name)
 	}
-	k.setFailGet("/modules/" + matterwiki.ID + "/settings")
+	k.setFailGet("/modules/"+matterwiki.ID+"/settings", http.StatusInternalServerError)
 	if n := facts(""); n != 4 {
 		t.Fatalf("with settings unreadable the tab shows %d facts, want 4", n)
 	}
@@ -309,5 +309,47 @@ func TestDocuments_pastTheFirstPage(t *testing.T) {
 	var state string
 	if err := k.ModuleDB(matterwiki.ID).QueryRow(`SELECT state FROM documents_built WHERE file_id = $1`, last).Scan(&state); err != nil || state != "built" {
 		t.Fatalf("the last document: state %q, %v", state, err)
+	}
+}
+
+// A document the core fails to return is not the same as one the viewer can't read: the
+// export is refused and saves nothing, and the tab says documents are missing. A document
+// the core refuses with 403 or 404 is left out and the export goes ahead.
+func TestDocuments_failedReadIsNotHidden(t *testing.T) {
+	const notice = "Some documents couldn't be loaded"
+	k := installed(t)
+	w := k.world()
+	k.buildDoc(w.Matter, "riley-statement.txt", false)
+	depo := k.buildDoc(w.Matter, "avery-deposition.txt", false)
+	files := func() int { return k.Count(`SELECT COUNT(*) FROM core.files WHERE matter_id = $1`, w.Matter) }
+	notLoaded := func() any {
+		return k.do(coretest.Attorney, http.MethodGet, "/api/matters/"+w.Matter+"/wiki", w.Matter, nil).JSON["documents_not_loaded"]
+	}
+	if tab := k.wikiTab(w.Matter, ""); strings.Contains(tab, notice) || notLoaded() != float64(0) {
+		t.Fatal("a wiki with every document loaded says some are missing")
+	}
+	before := files()
+	k.setFailGet("/api/v1/files/"+depo, http.StatusInternalServerError)
+	r := k.do(coretest.Attorney, http.MethodPost, "/api/matters/"+w.Matter+"/export", w.Matter, nil)
+	if r.Code != http.StatusBadGateway || r.JSON["message"] != "Some documents could not be loaded, so nothing was exported. Try again." {
+		t.Fatalf("export with a document that failed to load: %d %s", r.Code, r.Body)
+	}
+	if n := files(); n != before {
+		t.Fatalf("a refused export left %d files, want %d", n, before)
+	}
+	if tab := k.wikiTab(w.Matter, ""); !strings.Contains(tab, notice) || !strings.Contains(tab, "riley-statement.txt") || strings.Contains(tab, "avery-deposition.txt") {
+		t.Fatalf("the tab doesn't show what loaded and say the rest is missing: %s", tab)
+	}
+	if n := notLoaded(); n != float64(1) {
+		t.Fatalf("documents_not_loaded is %v, want 1", n)
+	}
+	for _, status := range []int{http.StatusForbidden, http.StatusNotFound} {
+		k.setFailGet("/api/v1/files/"+depo, status)
+		if tab := k.wikiTab(w.Matter, ""); strings.Contains(tab, notice) || strings.Contains(tab, "avery-deposition.txt") {
+			t.Fatalf("%d: a document the viewer can't read should be left out quietly", status)
+		}
+		if _, text := k.export(w.Matter); !strings.Contains(text, "riley-statement.txt") || strings.Contains(text, "avery-deposition.txt") {
+			t.Fatalf("%d: export %s", status, text)
+		}
 	}
 }
