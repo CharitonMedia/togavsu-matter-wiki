@@ -41,7 +41,7 @@ func (s *Server) routes() []route {
 		{Method: "GET", Path: "/api/matters/{matter_id}/files", OperationID: "listFiles", Summary: "List the matter's documents that can be rebuilt one at a time, with each one's build state", h: s.filesAPI},
 		{Method: "POST", Path: "/api/matters/{matter_id}/rebuild", OperationID: "rebuildAll", Summary: "Queue and rebuild every document with a Markdown rendition", h: s.rebuildAllAPI},
 		{Method: "POST", Path: "/api/matters/{matter_id}/files/{file_id}/rebuild", OperationID: "rebuildFile", Summary: "Rebuild one document; leave others untouched", h: s.rebuildOneAPI},
-		{Method: "POST", Path: "/api/matters/{matter_id}/export", OperationID: "exportWiki", Summary: "Export firm-only work-product Markdown with privileged facts flagged (attorneys, staff and admins)", Created: true, h: s.exportAPI},
+		{Method: "POST", Path: "/api/matters/{matter_id}/export", OperationID: "exportWiki", Summary: "Export work-product Markdown with privileged facts flagged (attorneys, staff and admins)", Created: true, h: s.exportAPI},
 		{Method: "GET", Path: "/api/matters/{matter_id}/files/{file_id}/pages/{page}", OperationID: "getSourcePage", Summary: "The verbatim layer 1 text of one page of a document, a fact's source", h: s.sourceAPI},
 		{Method: "GET", Path: "/api/matters/{matter_id}/runs", OperationID: "listRuns", Summary: "Build run history for the matter", h: s.runsAPI},
 	}
