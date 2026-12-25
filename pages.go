@@ -334,7 +334,7 @@ func postFields(r *http.Request, v viewer) string {
 var notices = map[string]string{
 	"rebuilt":  "The wiki was rebuilt from the documents.",
 	"building": "That document is already building; it rebuilds again from its newest copy when the build ends.",
-	"exported": "The export was saved on the matter as a firm-only work-product file. Clients don't see it.",
+	"exported": "The export was saved on the matter as a work-product file. It isn't shared with the client unless someone turns on Share with Client.",
 }
 
 // formReturn says whether a request is a person's form post that should go back to the
@@ -450,10 +450,10 @@ func (s *Server) exportPage(w http.ResponseWriter, r *http.Request, v viewer) {
 	b.WriteString(`<h1>Export wiki</h1>`)
 	s.layout(r, v, "export").draw(&b, func(panel string) string {
 		if panel == "about" {
-			return `<p class="muted">Saves the wiki as a Markdown file on the matter, firm only and marked work product, with privileged facts flagged. Attorneys, staff and admins see it; clients don't.</p>`
+			return `<p class="muted">Saves the wiki as a Markdown file on the matter, marked work product, with privileged facts flagged. The file isn't shared with the client unless someone turns on Share with Client. Accountants can't see it.</p>`
 		}
 		if !firmMember(v.Roles) {
-			return `<p class="muted">Export is for the firm's attorneys, staff and admins: it is firm-only work product.</p>`
+			return `<p class="muted">Export is for the firm's attorneys, staff and admins: it is the firm's work product.</p>`
 		}
 		return `<form method="post" action="` + Prefix + `/api/matters/` + url.PathEscape(matterID) + `/export">` + postFields(r, v) +
 			`<button type="submit">Export</button></form>`
@@ -766,7 +766,8 @@ func (s *Server) exportAPI(w http.ResponseWriter, r *http.Request, v viewer) {
 		return
 	}
 	// Attorneys, staff and admins export. The file is attorney-only in the core, which
-	// means firm only: hidden from clients, accountants and modules reading as themselves.
+	// keeps it from accountants and from modules reading as themselves. It doesn't decide
+	// what a client sees: the file's shared_with_client does, and the export leaves it off.
 	if !firmMember(v.Roles) {
 		s.refuse(w, r, v, matterID, http.StatusForbidden, "not_allowed", "export is for the firm's attorneys, staff and admins")
 		return

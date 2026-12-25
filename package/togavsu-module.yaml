@@ -19,7 +19,7 @@ permissions:
   - scope: files:read
     reason: List the matter's files, their versions and Markdown renditions for the build.
   - scope: files:write
-    reason: Write the firm-only work-product export Markdown file onto the matter.
+    reason: Write the work-product export Markdown file onto the matter.
   - scope: doc_tender:read
     reason: Read Markdown renditions Doc Tender made of the matter's files.
   - scope: events:read
@@ -136,8 +136,9 @@ help:
         - **Rebuild from documents** queues every file that has a Markdown copy; **Rebuild**
           on one document replaces only that document's facts and keeps the run history.
         - **Export** writes a work-product Markdown file on the matter, with privileged
-          facts flagged. Attorneys, staff and admins can export. The file is firm only:
-          attorneys, staff and admins see it, and clients don't.
+          facts flagged. Attorneys, staff and admins can export. The file isn't shared with
+          the client unless someone turns on **Share with Client**, and accountants can't
+          see it.
 
         Each person can arrange these screens. Click **Customize** to move or hide panels, and **Save as** to keep a setup.
 
@@ -206,7 +207,9 @@ help:
           so check the runs list to confirm a build.
         - `POST matters/{matter_id}/export` is for attorneys, staff and admins and answers
           201 with `file_id`, `name`, `work_product` and `attorney_only`. The core's
-          attorney_only flag means firm only: hidden from clients.
+          attorney_only flag keeps the file from accountants and from a module acting with
+          no person behind it. It doesn't decide what a client sees: the file isn't shared
+          with the client unless someone turns on Share with Client.
         - The layouts calls read and change how the viewer's screens are arranged, the same
           as the Customize buttons and the setup bar. `{page}` is one of `wiki`, `source`,
           `rebuild`, `rebuild-one` and `export`; any other page answers 404. `{op}` is

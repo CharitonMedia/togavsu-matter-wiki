@@ -286,7 +286,7 @@ func TestExport_neverBuiltFrom(t *testing.T) {
 }
 
 // Attorneys, staff and admins all export. The file is attorney-only in the core, which
-// means firm only.
+// keeps accountants out.
 func TestExport_staffAndAdmins(t *testing.T) {
 	k := installed(t)
 	w := k.world()
