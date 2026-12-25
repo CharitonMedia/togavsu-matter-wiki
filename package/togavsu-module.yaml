@@ -2,7 +2,7 @@
 # fact tied to its source page, declarant and (when discovery is installed) exhibit number.
 id: matter-wiki
 name: Matter wiki
-version: "1.0.4"
+version: "1.0.5"
 author: Chariton Media
 homepage: https://github.com/CharitonMedia/togavsu-matter-wiki
 license: Same as Togavsu
