@@ -1,8 +1,9 @@
 # Matter wiki module image.
 #
 # Build stage: Ubuntu 26.04 with the official Go tarball, checked against its published
-# checksum. The final image starts empty and holds only what the module reads at run
-# time: the CA certificates, the time zone data, an empty /tmp and the one static binary.
+# checksum. The final image starts empty and takes one directory from the build stage,
+# holding only what the module reads at run time: the CA certificates, the time zone
+# data, an empty /tmp and the one static binary.
 FROM ubuntu:26.04@sha256:6a06111c3b0a8600feadb270aec771dc239bf407b25625f93f44ab00e11f4d3c AS build
 ARG GO_VERSION=1.27.5
 ARG GO_SHA256_AMD64=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
@@ -28,14 +29,16 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -o /out/matter-wiki ./cmd/matter-wiki
-RUN mkdir -m 1777 /out/tmp
+# /rootfs is the whole final image. /tmp keeps its sticky, world-writable mode because it
+# is copied as a directory inside /rootfs, not named as the destination.
+RUN CGO_ENABLED=0 go build -o /rootfs/matter-wiki ./cmd/matter-wiki
+RUN mkdir -p /rootfs/etc/ssl/certs /rootfs/usr/share \
+ && cp /etc/ssl/certs/ca-certificates.crt /rootfs/etc/ssl/certs/ca-certificates.crt \
+ && cp -a /usr/share/zoneinfo /rootfs/usr/share/zoneinfo \
+ && mkdir -m 1777 /rootfs/tmp
 
 FROM scratch
-COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-COPY --from=build /usr/share/zoneinfo /usr/share/zoneinfo
-COPY --from=build /out/tmp /tmp
-COPY --from=build /out/matter-wiki /matter-wiki
+COPY --from=build /rootfs/ /
 USER 65532:65532
 EXPOSE 8080
 ENTRYPOINT ["/matter-wiki", "serve"]
