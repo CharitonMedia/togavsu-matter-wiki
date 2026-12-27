@@ -152,8 +152,18 @@ func (s *Server) writePages(b *strings.Builder, matterID, tok string, back url.V
 		b.WriteString(`</section>`)
 	}
 	if len(data.Pages) == zero && len(rest) == zero {
-		b.WriteString(`<p class="muted">No facts yet.</p>`)
+		b.WriteString(`<p class="muted">` + html.EscapeString(emptyWikiNote(data)) + `</p>`)
 	}
+}
+
+// emptyWikiNote is what the pages panel says when the wiki lists no facts. A wiki with
+// no facts because a build failed or is waiting for a rebuild is not the same as a
+// matter with nothing to say, so each gets its own message.
+func emptyWikiNote(data wikiData) string {
+	if data.InferenceUnavailable {
+		return "No facts are shown because a document's wiki build failed or is waiting for a rebuild. Rebuild the document, then reload this page."
+	}
+	return "No facts yet."
 }
 
 // writeFact writes one fact with its declarant and its citation, which links to the
@@ -500,6 +510,11 @@ type wikiData struct {
 	// viewer can't read them.
 	NotLoaded int `json:"documents_not_loaded"`
 
+	// InferenceUnavailable says a visible document's build failed or is still waiting
+	// for a rebuild, so missing facts may be inference the module could not run rather
+	// than a matter with nothing to say.
+	InferenceUnavailable bool `json:"inference_unavailable"`
+
 	// privilegeLogRead is false when discovery's privilege log was not available, so only
 	// facts from firm-only files are flagged.
 	privilegeLogRead bool
@@ -534,6 +549,11 @@ func (s *Server) loadWiki(ctx context.Context, tok, matterID, declarant, fileID 
 			names[d.FileID], exhibits[d.FileID], readable[d.FileID] = d.Name, d.Exhibit, true
 			attorneyOnly[d.FileID] = f.AttorneyOnly
 			out.Documents = append(out.Documents, d)
+			// A failed or waiting build means the wiki's silence about this document
+			// may be inference the module could not run, not an empty matter.
+			if d.State == "failed" || d.State == "queued" {
+				out.InferenceUnavailable = true
+			}
 		} else {
 			// Drop documents whose file the viewer cannot read (core decides).
 			readable[d.FileID] = false
@@ -706,12 +726,14 @@ func (s *Server) rebuildAllAPI(w http.ResponseWriter, r *http.Request, v viewer)
 				_ = s.recordSkippedRun(r.Context(), matterID, f.ID, "rebuild_all", err)
 				continue
 			}
-			s.refuse(w, r, v, matterID, http.StatusBadGateway, "unavailable", err.Error())
+			ref := s.logRef("queue document", err)
+			s.refuse(w, r, v, matterID, http.StatusBadGateway, "unavailable", refMessage("A document could not be queued for the build.", ref))
 			return
 		}
 	}
 	if err := s.buildQueued(r.Context(), v.Token, matterID, "", "rebuild_all"); err != nil {
-		s.refuse(w, r, v, matterID, http.StatusInternalServerError, "internal", "A document did not build: "+err.Error())
+		ref := s.logRef("rebuild all", err)
+		s.refuse(w, r, v, matterID, http.StatusInternalServerError, "internal", refMessage("A document did not build.", ref))
 		return
 	}
 	s.answer(w, r, v, matterID, http.StatusOK, "rebuilt", map[string]any{"ok": true})
@@ -720,7 +742,8 @@ func (s *Server) rebuildAllAPI(w http.ResponseWriter, r *http.Request, v viewer)
 // recordSkippedRun logs a rebuild-all file that answered not_found so the run
 // history shows the skip and the rest of the matter can still build.
 func (s *Server) recordSkippedRun(ctx context.Context, matterID, fileID, trigger string, skipErr error) error {
-	msg := truncateErr(skipErr)
+	ref := s.logRef("skipped build", skipErr)
+	msg := truncateErr(noteRefs("the file could not be queued for the build", ref))
 	_, err := s.c.DB.ExecContext(ctx, `INSERT INTO runs (id, matter_id, file_id, trigger, state, started_at, finished_at, error)
 VALUES ($1,$2,$3,$4,'failed',$5,$5,$6)`, s.id(), matterID, fileID, trigger, s.now(), msg)
 	return err
@@ -743,7 +766,8 @@ func (s *Server) rebuildOneAPI(w http.ResponseWriter, r *http.Request, v viewer)
 			s.refuse(w, r, v, matterID, http.StatusNotFound, "not_found", "file not found for this matter")
 			return
 		}
-		s.refuse(w, r, v, matterID, http.StatusBadGateway, "unavailable", err.Error())
+		ref := s.logRef("queue document", err)
+		s.refuse(w, r, v, matterID, http.StatusBadGateway, "unavailable", refMessage("The document could not be queued for the build.", ref))
 		return
 	}
 	var afterQueue string
@@ -754,7 +778,8 @@ func (s *Server) rebuildOneAPI(w http.ResponseWriter, r *http.Request, v viewer)
 		return
 	}
 	if err := s.buildQueued(r.Context(), v.Token, matterID, fileID, "rebuild_one"); err != nil {
-		s.refuse(w, r, v, matterID, http.StatusInternalServerError, "internal", "The document did not build: "+err.Error())
+		ref := s.logRef("rebuild document", err)
+		s.refuse(w, r, v, matterID, http.StatusInternalServerError, "internal", refMessage("The document did not build.", ref))
 		return
 	}
 	s.answer(w, r, v, matterID, http.StatusOK, "rebuilt", map[string]any{"ok": true})
@@ -806,7 +831,8 @@ func (s *Server) exportAPI(w http.ResponseWriter, r *http.Request, v viewer) {
 	name := "matter" + suffix + ".md"
 	fileID, err := s.publishMarkdown(r.Context(), v.Token, matterID, name, []byte(b.String()))
 	if err != nil {
-		s.refuse(w, r, v, matterID, http.StatusBadGateway, "unavailable", "The export could not be saved: "+err.Error())
+		ref := s.logRef("export save", err)
+		s.refuse(w, r, v, matterID, http.StatusBadGateway, "unavailable", refMessage("The export could not be saved.", ref))
 		return
 	}
 	if _, err := s.c.DB.ExecContext(r.Context(), `INSERT INTO exports (file_id, matter_id, created_by, created_at) VALUES ($1,$2,$3,$4)`,

@@ -379,6 +379,13 @@ func (k *kit) setReply(task, body string) {
 	k.aiMu.Unlock()
 }
 
+// dropReply removes a task's override so the fake answers that task normally again.
+func (k *kit) dropReply(task string) {
+	k.aiMu.Lock()
+	delete(k.ai.extra, task)
+	k.aiMu.Unlock()
+}
+
 func (k *kit) clearAILog() {
 	k.aiMu.Lock()
 	k.aiCalls = nil
