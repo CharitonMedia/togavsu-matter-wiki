@@ -213,8 +213,9 @@ func (s *Server) buildQueued(ctx context.Context, tok, matterID, fileID, trigger
 	return first
 }
 
-func truncateErr(err error) string {
-	msg := err.Error()
+// truncateErr bounds a stored error message. The message is fixed module text (a
+// reference note), never raw error text, so cutting it cannot cut a secret.
+func truncateErr(msg string) string {
 	if len(msg) > errMsgLimit {
 		return msg[:errMsgLimit]
 	}
@@ -244,8 +245,8 @@ RETURNING true`, fileID, s.now()).Scan(&ok)
 
 func (s *Server) buildOneAttempt(ctx context.Context, tok, fileID, trigger string, again *bool) error {
 	// Hold a per-file advisory lock on a dedicated connection for the whole build
-	// (claim through relevance overlays) so two rebuilds cannot overlap fact replace
-	// with overlay inserts for deleted fact ids. Requeue is checked under this lock.
+	// (claim through commit) so two rebuilds cannot overlap fact replacement. Requeue
+	// is checked under this lock.
 	conn, err := s.c.DB.Conn(ctx)
 	if err != nil {
 		return err
@@ -328,6 +329,30 @@ VALUES ($1,$2,$3,$4,'running',$5,NULL,'')`, runID, matterID, fileID, trigger, s.
 		return s.failRun(ctx, runID, fileID, fmt.Errorf("reported_speech JSON: %w", err))
 	}
 
+	// F04: every AI pass runs before the first write and every row is planned in
+	// memory first, so a failed pass leaves the document's existing facts untouched.
+	plan, derivs, dropped := s.planFacts(as, rp, onPage)
+
+	// Relevance overlay: send fact ids, match by id. Build and relevance are one
+	// outcome, so a failed pass fails the run and keeps the old facts.
+	var factLines strings.Builder
+	for _, f := range plan {
+		factLines.WriteString(fmt.Sprintf("- id=%s text=%s\n", f.id, f.text))
+	}
+	relRaw, err := s.createAICall(ctx, tok, TaskRelevance, matterID,
+		docText+"\n\n---\nFacts:\n"+factLines.String()+"\nReturn JSON with scores[{fact_id,score,note}] for relevance 0-100. Match fact_id exactly.",
+		"TASK: "+TaskRelevance+"\nScore relevance of extracted facts by fact_id. The prompt starts with the document byte-identical.")
+	if err != nil {
+		return s.failRun(ctx, runID, fileID, err)
+	}
+	var rel relevanceOut
+	if err := json.Unmarshal([]byte(extractJSON(relRaw)), &rel); err != nil {
+		return s.failRun(ctx, runID, fileID, fmt.Errorf("relevance JSON: %w", err))
+	}
+	overlays := matchOverlays(rel, plan)
+
+	// One transaction replaces the document's rows: nothing above has written yet, so
+	// any failure up to here left the stored facts in place.
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return s.failRun(ctx, runID, fileID, err)
@@ -358,100 +383,33 @@ ON CONFLICT (matter_id, slug) DO UPDATE SET title = EXCLUDED.title`, pageID, mat
 		}
 	}
 
-	type factRef struct {
-		ID   string
-		Text string
-	}
-	var stored []factRef
-
-	// Every fact needs its declarant, its text and a page the document has; a fact the
-	// passes returned without them could not show its source, so it is left out and the
-	// run says how many.
-	dropped := zero
-	for _, a := range as.Assertions {
-		if !onPage[a.Page] || blank(a.Declarant) || blank(a.Text) {
-			dropped++
-			continue
-		}
-		kind := "assertion"
-		id := s.id()
+	for _, f := range plan {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO facts (id, file_id, matter_id, page, declarant, text, kind, created_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, id, fileID, matterID, a.Page, a.Declarant, a.Text, kind, s.now()); err != nil {
-			return s.failRun(ctx, runID, fileID, err)
-		}
-		stored = append(stored, factRef{ID: id, Text: a.Text})
-		if err := s.linkFactToSection(ctx, tx, matterID, a.Page, id, st); err != nil {
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, f.id, fileID, matterID, f.page, f.declarant, f.text, f.kind, s.now()); err != nil {
 			return s.failRun(ctx, runID, fileID, err)
 		}
 	}
-
-	for _, pair := range rp.Pairs {
-		if !onPage[pair.Page] || blank(pair.Declarant) || blank(pair.ReportText) || blank(pair.ReportedText) {
-			dropped++
-			continue
-		}
-		reportID := s.id()
-		reportedID := s.id()
-		reportedBy := pair.ReportedBy
-		if reportedBy == "" {
-			reportedBy = pair.Declarant
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO facts (id, file_id, matter_id, page, declarant, text, kind, created_at)
-VALUES ($1,$2,$3,$4,$5,$6,'report',$7)`, reportID, fileID, matterID, pair.Page, pair.Declarant, pair.ReportText, s.now()); err != nil {
-			return s.failRun(ctx, runID, fileID, err)
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO facts (id, file_id, matter_id, page, declarant, text, kind, created_at)
-VALUES ($1,$2,$3,$4,$5,$6,'reported',$7)`, reportedID, fileID, matterID, pair.Page, reportedBy, pair.ReportedText, s.now()); err != nil {
-			return s.failRun(ctx, runID, fileID, err)
-		}
+	for _, d := range derivs {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO derivations (id, from_fact_id, to_fact_id, kind) VALUES ($1,$2,$3,'reported_speech')`,
-			s.id(), reportID, reportedID); err != nil {
+			s.id(), d.from, d.to); err != nil {
 			return s.failRun(ctx, runID, fileID, err)
 		}
-		stored = append(stored, factRef{ID: reportID, Text: pair.ReportText}, factRef{ID: reportedID, Text: pair.ReportedText})
-		for _, id := range []string{reportID, reportedID} {
-			if err := s.linkFactToSection(ctx, tx, matterID, pair.Page, id, st); err != nil {
-				return s.failRun(ctx, runID, fileID, err)
-			}
+	}
+	for _, f := range plan {
+		if err := s.linkFactToSection(ctx, tx, matterID, f.page, f.id, st); err != nil {
+			return s.failRun(ctx, runID, fileID, err)
+		}
+	}
+	for _, o := range overlays {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO overlays (id, fact_id, kind, score, note) VALUES ($1,$2,'relevance',$3,$4)
+ON CONFLICT (fact_id, kind) DO UPDATE SET score = EXCLUDED.score, note = EXCLUDED.note`,
+			s.id(), o.factID, o.score, o.note); err != nil {
+			return s.failRun(ctx, runID, fileID, err)
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
 		return s.failRun(ctx, runID, fileID, err)
-	}
-
-	// Relevance overlay: send fact ids, match by id. Build and relevance are one outcome.
-	// Still under the advisory lock so a concurrent rebuild cannot delete these facts yet.
-	var factLines strings.Builder
-	for _, f := range stored {
-		factLines.WriteString(fmt.Sprintf("- id=%s text=%s\n", f.ID, f.Text))
-	}
-	relRaw, err := s.createAICall(ctx, tok, TaskRelevance, matterID,
-		docText+"\n\n---\nFacts:\n"+factLines.String()+"\nReturn JSON with scores[{fact_id,score,note}] for relevance 0-100. Match fact_id exactly.",
-		"TASK: "+TaskRelevance+"\nScore relevance of extracted facts by fact_id. The prompt starts with the document byte-identical.")
-	if err != nil {
-		_ = s.rollbackFacts(ctx, fileID)
-		return s.failRun(ctx, runID, fileID, err)
-	}
-	var rel relevanceOut
-	if err := json.Unmarshal([]byte(extractJSON(relRaw)), &rel); err != nil {
-		_ = s.rollbackFacts(ctx, fileID)
-		return s.failRun(ctx, runID, fileID, fmt.Errorf("relevance JSON: %w", err))
-	}
-	byID := map[string]factRef{}
-	for _, f := range stored {
-		byID[f.ID] = f
-	}
-	for _, sc := range rel.Scores {
-		if _, ok := byID[sc.FactID]; !ok {
-			continue
-		}
-		if _, err := conn.ExecContext(ctx, `INSERT INTO overlays (id, fact_id, kind, score, note) VALUES ($1,$2,'relevance',$3,$4)
-ON CONFLICT (fact_id, kind) DO UPDATE SET score = EXCLUDED.score, note = EXCLUDED.note`,
-			s.id(), sc.FactID, sc.Score, sc.Note); err != nil {
-			_ = s.rollbackFacts(ctx, fileID)
-			return s.failRun(ctx, runID, fileID, err)
-		}
 	}
 
 	_, err = conn.ExecContext(ctx, `UPDATE documents_built SET state = 'built', error = '', built_at = $2, updated_at = $2 WHERE file_id = $1`, fileID, s.now())
@@ -474,16 +432,74 @@ ON CONFLICT (fact_id, kind) DO UPDATE SET score = EXCLUDED.score, note = EXCLUDE
 	return nil
 }
 
-func (s *Server) rollbackFacts(ctx context.Context, fileID string) error {
-	tx, err := s.c.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return err
+// factPlan is one fact row the passes returned, planned in memory with its id before
+// the build writes anything.
+type factPlan struct {
+	id        string
+	page      int
+	declarant string
+	text      string
+	kind      string
+}
+
+// derivationPlan links a report fact to its reported fact.
+type derivationPlan struct{ from, to string }
+
+// overlayPlan is one relevance score matched to a planned fact.
+type overlayPlan struct {
+	factID string
+	score  int
+	note   string
+}
+
+// planFacts files every assertion and reported-speech pair that can show its source,
+// each with a fresh id. Every fact needs its declarant, its text and a page the
+// document has; a row the passes returned without them could not show its source, so
+// it is left out and dropped says how many.
+func (s *Server) planFacts(as assertionsOut, rp reportedOut, onPage map[int]bool) ([]factPlan, []derivationPlan, int) {
+	var facts []factPlan
+	var derivs []derivationPlan
+	dropped := zero
+	for _, a := range as.Assertions {
+		if !onPage[a.Page] || blank(a.Declarant) || blank(a.Text) {
+			dropped++
+			continue
+		}
+		facts = append(facts, factPlan{id: s.id(), page: a.Page, declarant: a.Declarant, text: a.Text, kind: "assertion"})
 	}
-	defer tx.Rollback()
-	if err := clearDocumentFacts(ctx, tx, fileID); err != nil {
-		return err
+	for _, pair := range rp.Pairs {
+		if !onPage[pair.Page] || blank(pair.Declarant) || blank(pair.ReportText) || blank(pair.ReportedText) {
+			dropped++
+			continue
+		}
+		reportID := s.id()
+		reportedID := s.id()
+		reportedBy := pair.ReportedBy
+		if reportedBy == "" {
+			reportedBy = pair.Declarant
+		}
+		facts = append(facts,
+			factPlan{id: reportID, page: pair.Page, declarant: pair.Declarant, text: pair.ReportText, kind: "report"},
+			factPlan{id: reportedID, page: pair.Page, declarant: reportedBy, text: pair.ReportedText, kind: "reported"})
+		derivs = append(derivs, derivationPlan{from: reportID, to: reportedID})
 	}
-	return tx.Commit()
+	return facts, derivs, dropped
+}
+
+// matchOverlays keeps the relevance scores that name a planned fact, by id.
+func matchOverlays(rel relevanceOut, facts []factPlan) []overlayPlan {
+	known := map[string]bool{}
+	for _, f := range facts {
+		known[f.id] = true
+	}
+	var out []overlayPlan
+	for _, sc := range rel.Scores {
+		if !known[sc.FactID] {
+			continue
+		}
+		out = append(out, overlayPlan{factID: sc.FactID, score: sc.Score, note: sc.Note})
+	}
+	return out
 }
 
 // holdForViewer ends a background run the core refused to give an AI pass (it runs no
@@ -491,7 +507,8 @@ func (s *Server) rollbackFacts(ctx context.Context, fileID string) error {
 // person's Rebuild builds it under their own context token; the run records why.
 func (s *Server) holdForViewer(ctx context.Context, runID, fileID string, aiErr error) error {
 	ctx = context.WithoutCancel(ctx)
-	msg := truncateErr(fmt.Errorf("%s: %w", waitingNote, aiErr))
+	ref := s.logRef("build hold", aiErr)
+	msg := truncateErr(noteRefs(waitingNote, ref))
 	_, _ = s.c.DB.ExecContext(ctx, `UPDATE runs SET state = 'failed', finished_at = $2, error = $3 WHERE id = $1`, runID, s.now(), msg)
 	_, err := s.c.DB.ExecContext(ctx, `UPDATE documents_built SET state = 'queued', error = $2, updated_at = $3 WHERE file_id = $1`, fileID, waitingNote, s.now())
 	return err
@@ -503,7 +520,8 @@ const waitingNote = "waiting for Rebuild: the core does not yet run background A
 func (s *Server) failRun(ctx context.Context, runID, fileID string, buildErr error) error {
 	// A cancelled request must still record the failure, or the document stays "building".
 	ctx = context.WithoutCancel(ctx)
-	msg := truncateErr(buildErr)
+	ref := s.logRef("build", buildErr)
+	msg := truncateErr(refMessage("The wiki build failed.", ref))
 	_, _ = s.c.DB.ExecContext(ctx, `UPDATE runs SET state = 'failed', finished_at = $2, error = $3 WHERE id = $1`, runID, s.now(), msg)
 	_, _ = s.c.DB.ExecContext(ctx, `UPDATE documents_built SET state = 'failed', error = $2, updated_at = $3 WHERE file_id = $1`, fileID, msg, s.now())
 	return buildErr

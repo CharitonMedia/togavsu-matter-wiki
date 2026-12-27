@@ -144,7 +144,9 @@ func (s *Server) renderPage(w http.ResponseWriter, title string, body template.H
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = t.Execute(w, map[string]any{"Title": title, "Body": body, "Screen": screen})
+	// Prefix is the module's own asset base: the core serves the module under it, so
+	// every view's stylesheet is fetched from the module, never from a bare root.
+	_ = t.Execute(w, map[string]any{"Title": title, "Body": body, "Screen": screen, "Prefix": Prefix})
 }
 
 // pathParams are the {name} parts of a route's path.
